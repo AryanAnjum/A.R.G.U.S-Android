@@ -87,7 +87,8 @@ struct ServerMetrics: Equatable {
 /// Tunables shared with the Android app.
 enum FrameConfig {
     static let liveIntervalMs: Double = 800      // background frame for normal questions
-    static let assistIntervalMs: Double = 500    // walking guidance compares frames, so send more often
+    static let assistIntervalMs: Double = 500    // Assistive mode looks more often
+    static let guideIntervalMs: Double = 350     // while guiding: the PC's fast obstacle warnings check every picture
     static let pcViewIntervalMs: Double = 125    // the PC app is showing this iPhone's camera: about 8 pictures a second
     static let livePx: CGFloat = 1024            // long side of normal frames
     static let signIntervalMs: Double = 70       // ~14 fps for sign language translation

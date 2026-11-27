@@ -19,6 +19,16 @@ final class ArgusViewModel: ObservableObject {
     @Published private(set) var mode: ArgusMode = .live
     @Published var ocrMode = false
     @Published private(set) var guiding = false
+    /// What ARGUS is helping to find ("door", "fan switch"), while it guides the user to it.
+    @Published private(set) var findTarget = ""
+    /// Hands-free use for a blind user: when the app opens it starts listening, turns the camera on in
+    /// Assistive mode and says out loud what the screen shows (connected, connection lost, asleep...).
+    @Published var handsFree = UserDefaults.standard.object(forKey: "hands_free") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(handsFree, forKey: "hands_free")
+            if !handsFree { voice.stop() }
+        }
+    }
     @Published private(set) var sltAvailable = true
     @Published private(set) var signLanguages: [SignLanguage] = []
     @Published private(set) var signLanguage = "de"
@@ -63,6 +73,12 @@ final class ArgusViewModel: ObservableObject {
     let camera = CameraManager()
     let speech = SpeechListener()
     let audio = ReplyAudioPlayer()
+    private let voice = StatusVoice()
+    private var opened = false
+    private var everConnected = false
+    private var serverHasAudioState = false
+    private var audioStateSent = false
+    private var audioIdleWork: DispatchWorkItem?
     /// Lists ARGUS PCs on the same Wi-Fi or hotspot.
     let finder = ServerFinder()
     private let socket = ArgusSocket()
@@ -79,16 +95,18 @@ final class ArgusViewModel: ObservableObject {
     /// True while ARGUS is speaking, between two sentences of a reply, or just after it finished.
     private var isArgusTalking: Bool {
         let now = Date()
-        return audio.isPlaying || now < replyAudioDue
+        return audio.isPlaying || voice.isTalking || now < replyAudioDue
             || now.timeIntervalSince(audio.lastSoundEnd) < Self.echoTail
     }
 
     init() {
         socket.onState = { [weak self] s in
             guard let self else { return }
+            let was = self.connection
             self.connection = s
             self.frameGate.update(connected: s == .connected)
             self.applyCamera()
+            if was == .connected && s != .connected { self.connectionLost() }
         }
         socket.onOpen = { [weak self] url in
             guard let self else { return }
@@ -110,6 +128,28 @@ final class ArgusViewModel: ObservableObject {
             if !talking {
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.echoTail) { [weak self] in
                     guard let self, !self.audio.isPlaying else { return }
+                    self.speech.discardCurrentPhrase()
+                }
+            }
+            // Tell the PC, so calm guidance updates wait until an answer has been heard to the end.
+            self.audioIdleWork?.cancel()
+            if talking {
+                self.sendAudioState(true)
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, !self.audio.isPlaying else { return }
+                    self.sendAudioState(false)
+                }
+                self.audioIdleWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
+            }
+        }
+        voice.onTalkingChanged = { [weak self] talking in
+            guard let self else { return }
+            self.speech.discardCurrentPhrase()
+            if !talking {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    guard let self, !self.voice.isTalking else { return }
                     self.speech.discardCurrentPhrase()
                 }
             }
@@ -215,12 +255,64 @@ final class ArgusViewModel: ObservableObject {
 
     private func sendHello() {
         socket.send(["event": "hello", "client": "phone", "mode": mode.rawValue,
-                     "features": ["audio_queue", "camera_source", "screen_share", "language"],
+                     "features": ["audio_queue", "camera_source", "screen_share", "language", "audio_state"],
                      "language": replyLanguage.rawValue,
                      "device": UIDevice.current.name, "platform": "ios"])
         if mode == .slt { socket.send(["event": "set_mode", "mode": "slt", "language": signLanguage]) }
         sendCameraChoice()
         system(pcName.isEmpty ? "Connected to ARGUS." : "Connected to ARGUS on \(pcName).")
+        if !everConnected {
+            say("ARGUS is ready. Say Hey Argus, then your question.", "আর্গাস প্রস্তুত। হেই আর্গাস বলে আপনার প্রশ্ন করুন।")
+        } else {
+            say("Connected to ARGUS again.", "আর্গাসের সাথে আবার সংযোগ হয়েছে।")
+        }
+        everConnected = true
+    }
+
+    /// The link to the PC broke (Wi-Fi, mobile data, the PC). A blind user must hear it: guidance has stopped.
+    private func connectionLost() {
+        let wasGuiding = guiding
+        guiding = false
+        frameGate.update(guiding: false)
+        findTarget = ""
+        thinking = false
+        audioStateSent = false
+        system("Lost the connection to ARGUS. Trying again…")
+        if wasGuiding {
+            say("Connection to ARGUS lost. Stop walking. I am trying again.",
+                "আর্গাসের সংযোগ বিচ্ছিন্ন হয়েছে। হাঁটা থামান। আমি আবার চেষ্টা করছি।")
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        } else {
+            say("Connection to ARGUS lost. I am trying again.", "আর্গাসের সংযোগ বিচ্ছিন্ন হয়েছে। আমি আবার চেষ্টা করছি।")
+        }
+    }
+
+    /// Says a status sentence out loud with the iPhone's own voice (hands-free only), in the chosen language.
+    private func say(_ english: String, _ bangla: String) {
+        if handsFree { voice.say(english, bangla: bangla, inBangla: replyLanguage == .bengali) }
+    }
+
+    private func sendAudioState(_ playing: Bool) {
+        guard serverHasAudioState, playing != audioStateSent, connection == .connected else { return }
+        socket.send(["event": "audio_state", "playing": playing])
+        audioStateSent = playing
+    }
+
+    /// Called once when the app opens. Hands-free: Assistive mode, the camera on and listening, with
+    /// the permission questions asked straight away, so a blind user can just start talking.
+    func appOpened() {
+        guard !opened else { return }
+        opened = true
+        guard handsFree else { return }
+        if mode != .assistive { applyMode(.assistive, tellServer: connection == .connected) }
+        cameraEnabled = true
+        applyCamera()
+        if !voiceOn { toggleVoice() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.connection != .connected, self.savedURLList.isEmpty else { return }
+            self.say("ARGUS is not connected to a computer yet. Ask someone to connect it in Settings.",
+                     "আর্গাস এখনো কোনো কম্পিউটারের সাথে যুক্ত নয়। কাউকে সেটিংসে গিয়ে যুক্ত করে দিতে বলুন।")
+        }
     }
 
     // MARK: - Server events
@@ -237,6 +329,9 @@ final class ArgusViewModel: ObservableObject {
             if !serverName.isEmpty { pcName = serverName }
             let features = e["features"] as? [String] ?? []
             serverHasCameras = features.contains("camera_source")
+            serverHasAudioState = features.contains("audio_state")
+            audioStateSent = false
+            if audio.isPlaying { sendAudioState(true) }
             serverHasPhoneScreen = features.contains("phone_screen")
             if cameraSource == .head && !serverHasCameras {
                 system("Update ARGUS on the PC to use the head-mount camera. Using this iPhone's camera for now.")
@@ -277,7 +372,15 @@ final class ArgusViewModel: ObservableObject {
             replyAudioDue = .distantPast  // playback (and the tail after it) now guards the mic
             audio.enqueue(base64: e.string("audio_base64"), requestId: e.string("request_id"))
         case "guide_status":
-            guiding = e.bool("on")
+            let on = e.bool("on")
+            guiding = on
+            frameGate.update(guiding: on)
+            findTarget = on ? e.string("target") : ""
+            // Guidance needs the camera: turn it on if it was off (said by voice, the camera button unseen).
+            if on && !cameraEnabled && mode != .screen {
+                cameraEnabled = true
+                applyCamera()
+            }
         case "guide_update":
             var m = ChatMessage(sender: .argus, text: e.string("text"))
             m.isWarning = e.bool("warning")
@@ -471,7 +574,11 @@ final class ArgusViewModel: ObservableObject {
             cameraEnabled = true
             system("Camera on: sign in front of it.")
         }
-        if m != .assistive { guiding = false }
+        if m != .assistive {
+            guiding = false
+            frameGate.update(guiding: false)
+            findTarget = ""
+        }
         applyCamera()
         if tellServer {
             var event: [String: Any] = ["event": "set_mode", "mode": m.rawValue]
@@ -517,6 +624,7 @@ final class ArgusViewModel: ObservableObject {
             return
         }
         cameraRaw = source.rawValue
+        if source != .back && camera.torchOn { camera.setTorch(false) }
         frameGate.update(ownCamera: source != .head)
         cameraEnabled = true
         sendCameraChoice()
@@ -599,6 +707,8 @@ final class ArgusViewModel: ObservableObject {
             guard let self else { return }
             guard ok else {
                 self.system("Allow Microphone and Speech Recognition for ARGUS in Settings.")
+                self.say("Please allow the microphone and speech recognition for ARGUS in Settings.",
+                         "সেটিংসে আর্গাসের জন্য মাইক্রোফোন আর স্পিচ রিকগনিশন চালু করুন।")
                 return
             }
             self.voiceOn = true
@@ -618,6 +728,7 @@ final class ArgusViewModel: ObservableObject {
             add(.you, phrase)
             stopTalking()
             awake = true
+            voice.beepAsleep()
             system("Stopped. Still listening.")
             return
         }
@@ -626,26 +737,100 @@ final class ArgusViewModel: ObservableObject {
             stopTalking()
             awake = false
             system("Going to sleep. Say Hey Argus to wake me.")
+            say("Going to sleep. Say Hey Argus to wake me.", "আমি ঘুমাচ্ছি। জাগাতে হেই আর্গাস বলুন।")
             return
         }
-        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice.
-        if isArgusTalking { return }
+        let rest = Commands.wakeRemainder(phrase)
+        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
+        // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
+        if isArgusTalking {
+            guard rest != nil else { return }
+            audio.stop()
+            voice.stop()
+        }
 
         add(.you, phrase)
         if !awake {
-            guard let rest = Commands.wakeRemainder(phrase) else {
+            guard let rest else {
                 system("Heard you, but I'm asleep. Say Hey Argus.")
                 return
             }
             awake = true
             if rest.isEmpty {
+                voice.beepAwake()
                 system("Listening.")
                 return
             }
-            sendPrompt(rest)
+            ask(rest)
             return
         }
-        sendPrompt(Commands.wakeRemainder(phrase).flatMap { $0.isEmpty ? nil : $0 } ?? phrase)
+        if rest == "" {
+            voice.beepAwake()
+            return
+        }
+        ask(rest ?? phrase)
+    }
+
+    /// A spoken or typed request: the iPhone's own commands first (torch, camera, other apps), else to ARGUS.
+    private func ask(_ text: String) {
+        if let on = Commands.torchCommand(text) {
+            setTorch(on)
+            return
+        }
+        if let on = Commands.cameraCommand(text) {
+            if on != cameraEnabled { toggleCamera() }
+            say(on ? "Camera on." : "Camera off.", on ? "ক্যামেরা চালু।" : "ক্যামেরা বন্ধ।")
+            return
+        }
+        if let name = Commands.openAppName(text) {
+            openApp(name)
+            return
+        }
+        sendPrompt(text)
+    }
+
+    /// "Torch on": the back camera's light, for reading labels and finding things in a dark room.
+    func setTorch(_ on: Bool) {
+        if on && (cameraSource != .back || mode == .screen) {
+            system("The torch works with the back camera. Pick Back first.")
+            say("The torch works only with the back camera.", "টর্চ শুধু পেছনের ক্যামেরার সাথে কাজ করে।")
+            return
+        }
+        if on && !camera.hasTorch {
+            system("This iPhone's camera has no torch.")
+            say("This phone has no torch.", "এই ফোনে টর্চ নেই।")
+            return
+        }
+        if on && !cameraEnabled {
+            cameraEnabled = true
+            applyCamera()
+        }
+        camera.setTorch(on)
+        system(on ? "Torch on." : "Torch off.")
+        say(on ? "Torch on." : "Torch off.", on ? "টর্চ জ্বালানো হয়েছে।" : "টর্চ বন্ধ করা হয়েছে।")
+    }
+
+    /// "Open WhatsApp" / "ইউটিউব খোলো": opens another app through its link (iOS allows only that).
+    private func openApp(_ name: String) {
+        guard let app = AppLinks.find(name) else {
+            system("ARGUS can't open \"\(name)\" on iPhone. Ask Siri: Hey Siri, open \(name).")
+            say("I can't open \(name) on this iPhone. Ask Siri to open it.",
+                "এই আইফোনে আমি \(name) খুলতে পারি না। সিরিকে খুলতে বলুন।")
+            return
+        }
+        UIApplication.shared.open(app.url, options: [:]) { ok in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if ok {
+                    self.system("Opening \(app.label)…")
+                    self.say("Opening \(app.label). To come back, open ARGUS again.",
+                             "\(app.label) খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।")
+                } else {
+                    self.system("\(app.label) isn't installed on this iPhone.")
+                    self.say("\(app.label) isn't installed on this iPhone.", "এই আইফোনে \(app.label) নেই।")
+                }
+            }
+        }
     }
 
     /// Typed question from the text box.
@@ -653,7 +838,7 @@ final class ArgusViewModel: ObservableObject {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         add(.you, t)
-        sendPrompt(t)
+        ask(t)
     }
 
     /// "Read this" shortcut: a sharp photo plus a reading question.
@@ -664,6 +849,24 @@ final class ArgusViewModel: ObservableObject {
 
     private func sendPrompt(_ text: String, forceOcr: Bool = false) {
         audio.stop()
+        voice.stop()
+        guard connection == .connected else {
+            system("Not connected to ARGUS yet. Trying again…")
+            say("I'm not connected to the ARGUS computer. I am trying again.",
+                "আর্গাস কম্পিউটারের সাথে সংযোগ নেই। আমি আবার চেষ্টা করছি।")
+            connect()
+            return
+        }
+        // Every question looks through the camera: turn it on first if it is off, and give it a moment.
+        if !cameraEnabled && mode != .screen && mode != .slt {
+            cameraEnabled = true
+            applyCamera()
+            system("Camera on.")
+            DispatchQueue.main.asyncAfter(deadline: .now() + (cameraSource == .head ? 0.3 : 1.5)) { [weak self] in
+                self?.sendPrompt(text, forceOcr: forceOcr)
+            }
+            return
+        }
         let wantsOcr = forceOcr || ocrMode || Commands.wantsOcr(text)
         var prompt: [String: Any] = ["event": "user_prompt", "text": text, "mode": mode.rawValue, "ocr": wantsOcr]
         // The head-mount camera and the shared screen are already on the PC at full size.
@@ -685,6 +888,7 @@ final class ArgusViewModel: ObservableObject {
     func stopTalking() {
         replyAudioDue = .distantPast
         audio.stop()
+        voice.stop()
         thinking = false
         socket.send(["event": "stop"])
     }
@@ -700,6 +904,8 @@ final class FrameGate: @unchecked Sendable {
     private var ownCamera = true
     /// "", "live" or "sign": the PC app is using this iPhone's camera.
     private var pcWants = ""
+    /// Walking guidance (or finding something) is on: pictures go more often, for the fast obstacle warnings.
+    private var guiding = false
     private var lastSent: TimeInterval = 0
 
     func update(mode: ArgusMode) { lock.lock(); self.mode = mode; lastSent = 0; lock.unlock() }
@@ -707,6 +913,7 @@ final class FrameGate: @unchecked Sendable {
     func update(camera: Bool) { lock.lock(); cameraOn = camera; lock.unlock() }
     func update(ownCamera: Bool) { lock.lock(); self.ownCamera = ownCamera; lock.unlock() }
     func update(pcWants: String) { lock.lock(); self.pcWants = pcWants; lock.unlock() }
+    func update(guiding: Bool) { lock.lock(); self.guiding = guiding; lock.unlock() }
 
     /// What to send when a frame is due, else nil. signEvent: the iPhone's own sign session;
     /// timed: the frame carries a timestamp (any sign language session needs it).
@@ -721,10 +928,12 @@ final class FrameGate: @unchecked Sendable {
         let pcView = !pcWants.isEmpty  // the PC shows this camera as video
         let interval = sign ? FrameConfig.signIntervalMs
             : pcView ? FrameConfig.pcViewIntervalMs
-            : (own && mode == .assistive ? FrameConfig.assistIntervalMs : FrameConfig.liveIntervalMs)
+            : (own && mode == .assistive ? (guiding ? FrameConfig.guideIntervalMs : FrameConfig.assistIntervalMs)
+               : FrameConfig.liveIntervalMs)
         let now = Date().timeIntervalSince1970 * 1000
         guard now - lastSent >= interval else { return nil }
         lastSent = now
-        return sign ? (ownSign, true, FrameConfig.signPx, 0.7) : (false, false, FrameConfig.livePx, pcView ? 0.7 : 0.8)
+        return sign ? (ownSign, true, FrameConfig.signPx, 0.7)
+            : (false, false, FrameConfig.livePx, pcView ? 0.7 : (guiding ? 0.75 : 0.8))
     }
 }

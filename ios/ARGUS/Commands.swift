@@ -170,9 +170,148 @@ enum Commands {
         return false
     }
 
+    static let torchOn: Set<String> = [
+        "torch on", "turn on the torch", "turn on torch", "switch on the torch", "flashlight on", "turn on the flashlight",
+        "turn on flashlight", "flash on", "turn on the flash", "turn on flash", "turn on the light", "light on",
+        "টর্চ জ্বালাও", "টর্চ জ্বালান", "টর্চ অন করো", "টর্চ অন করুন", "টর্চ চালু করো", "টর্চ চালু করুন", "টর্চ অন",
+        "ফ্ল্যাশ জ্বালাও", "ফ্ল্যাশ অন করো", "ফ্ল্যাশলাইট জ্বালাও", "ফ্ল্যাশ লাইট জ্বালাও", "লাইট জ্বালাও", "লাইট জ্বালান",
+        "বাতি জ্বালাও", "আলো জ্বালাও",
+    ]
+    static let torchOff: Set<String> = [
+        "torch off", "turn off the torch", "turn off torch", "switch off the torch", "flashlight off",
+        "turn off the flashlight", "turn off flashlight", "flash off", "turn off the flash", "turn off flash",
+        "turn off the light", "light off",
+        "টর্চ বন্ধ করো", "টর্চ বন্ধ করুন", "টর্চ নেভাও", "টর্চ নিভাও", "টর্চ অফ করো", "টর্চ অফ", "ফ্ল্যাশ বন্ধ করো",
+        "ফ্ল্যাশলাইট বন্ধ করো", "লাইট বন্ধ করো", "লাইট নেভাও", "লাইট নিভাও", "বাতি নেভাও", "আলো নেভাও",
+    ]
+    static let cameraOn: Set<String> = [
+        "camera on", "turn on the camera", "turn on camera", "open the camera", "open camera", "start the camera",
+        "ক্যামেরা চালু করো", "ক্যামেরা চালু করুন", "ক্যামেরা অন করো", "ক্যামেরা খোলো", "ক্যামেরা খুলুন", "ক্যামেরা অন",
+    ]
+    static let cameraOff: Set<String> = [
+        "camera off", "turn off the camera", "turn off camera", "close the camera", "stop the camera",
+        "ক্যামেরা বন্ধ করো", "ক্যামেরা বন্ধ করুন", "ক্যামেরা অফ করো", "ক্যামেরা অফ",
+    ]
+
+    private static func command(_ text: String) -> String {
+        var t = stripWake(normalize(text))
+        if t.hasPrefix("please ") { t = String(t.dropFirst(7)) }
+        if t.hasSuffix(" please") { t = String(t.dropLast(7)) }
+        return t
+    }
+
+    /// true: turn the iPhone's torch on, false: off, nil: not about the torch.
+    static func torchCommand(_ text: String) -> Bool? {
+        let t = command(text)
+        return torchOn.contains(t) ? true : torchOff.contains(t) ? false : nil
+    }
+
+    /// true: turn ARGUS's camera on, false: off, nil: not about the camera.
+    static func cameraCommand(_ text: String) -> Bool? {
+        let t = command(text)
+        return cameraOn.contains(t) ? true : cameraOff.contains(t) ? false : nil
+    }
+
+    private static let openEn = try! NSRegularExpression(
+        pattern: "^(?:can you |could you )?(?:open|launch|start|run)(?: up)?(?: the| my)? (.+?)(?: app| application)?$")
+    private static let openBn = try! NSRegularExpression(
+        pattern: "^(?:আমার )?(.+?)(?: অ্যাপ| এপ| অ্যাপটা| অ্যাপটি)? (?:খোলো|খুলুন|খোল|খুলে দাও|খুলে দিন|ওপেন করো|ওপেন করুন|ওপেন কর|চালু করো|চালু করুন|চালাও|চালান)$")
+    /// Words that belong to ARGUS's own features ("start guiding", "open assistive mode"): the PC handles those.
+    private static let argusFeature = try! NSRegularExpression(
+        pattern: "(mode|guide|guiding|guidance|walking|assistive|assist|live|screen|sign|argus|reading|camera|torch|flash|light|"
+            + "মোড|গাইড|পথ|ক্যামেরা|টর্চ|লাইট|আর্গাস)")
+    /// Things in a house that can be opened ("open the door"): a question for ARGUS, not an app.
+    private static let householdThings: Set<String> = [
+        "door", "window", "fridge", "refrigerator", "tap", "box", "bottle", "lid", "curtain", "curtains", "cupboard",
+        "wardrobe", "drawer", "gate", "bag", "jar", "almirah", "eyes", "my eyes",
+        "দরজা", "দরজাটা", "জানালা", "জানলা", "ফ্রিজ", "কল", "বাক্স", "বোতল", "ঢাকনা", "পর্দা", "আলমারি", "ড্রয়ার", "গেট", "ব্যাগ",
+        "চোখ",
+    ]
+
+    /// "open WhatsApp" / "হোয়াটসঅ্যাপ খোলো" -> "whatsapp": the name of another app to open, else nil.
+    static func openAppName(_ text: String) -> String? {
+        let t = command(text)
+        let range = NSRange(t.startIndex..., in: t)
+        guard let match = openEn.firstMatch(in: t, range: range) ?? openBn.firstMatch(in: t, range: range),
+              let r = Range(match.range(at: 1), in: t) else { return nil }
+        let name = String(t[r]).trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name.count > 30 || householdThings.contains(name) { return nil }
+        if argusFeature.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil { return nil }
+        if let first = name.split(separator: " ").first, isArgusWord(String(first)) { return nil }
+        return name
+    }
+
     static func wantsOcr(_ text: String) -> Bool {
         let t = normalize(text)
         if ocrWordsBn.contains(where: { t.contains($0) }) { return true }
         return ocrIntent.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+    }
+}
+
+/// Apps the iPhone can open by voice ("open WhatsApp", "ইউটিউব খোলো"). iOS lets an app open others only through
+/// their links, so this is a list of common ones; Siri opens the rest ("Hey Siri, open ...").
+enum AppLinks {
+    static let apps: [(label: String, url: String, names: [String])] = [
+        ("WhatsApp", "whatsapp://", ["whatsapp", "whats app", "হোয়াটসঅ্যাপ"]),
+        ("YouTube", "youtube://", ["youtube", "ইউটিউব"]),
+        ("Facebook", "fb://", ["facebook", "ফেসবুক"]),
+        ("Messenger", "fb-messenger://", ["messenger", "মেসেঞ্জার"]),
+        ("Instagram", "instagram://", ["instagram", "ইনস্টাগ্রাম"]),
+        ("Telegram", "tg://", ["telegram", "টেলিগ্রাম"]),
+        ("Gmail", "googlegmail://", ["gmail", "g mail", "জিমেইল"]),
+        ("Google Maps", "comgooglemaps://", ["google maps", "google map", "গুগল ম্যাপ", "গুগল ম্যাপস"]),
+        ("Maps", "maps://", ["maps", "map", "apple maps", "ম্যাপ", "ম্যাপস"]),
+        ("Messages", "sms:", ["messages", "message", "sms", "মেসেজ"]),
+        ("Mail", "message://", ["mail", "email", "ইমেইল", "মেইল"]),
+        ("Music", "music://", ["music", "apple music", "মিউজিক", "গান"]),
+        ("Spotify", "spotify://", ["spotify", "স্পটিফাই"]),
+        ("Chrome", "googlechrome://", ["chrome", "google chrome", "ক্রোম"]),
+        ("Calendar", "calshow://", ["calendar", "ক্যালেন্ডার"]),
+        ("Photos", "photos-redirect://", ["photos", "gallery", "pictures", "ছবি", "গ্যালারি"]),
+    ]
+
+    /// The app for what was said, or nil.
+    static func find(_ spoken: String) -> (label: String, url: URL)? {
+        let said = latin(spoken)
+        guard said.count >= 2 else { return nil }
+        let sound = skeleton(said)
+        for app in apps {
+            for name in app.names {
+                let l = latin(name)
+                if l == said || (sound.count >= 2 && skeleton(l) == sound), let url = URL(string: app.url) {
+                    return (app.label, url)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Lower-case Latin letters and digits; Bangla words written out (হোয়াটসঅ্যাপ -> hoyatsap).
+    static func latin(_ text: String) -> String {
+        let words = Commands.normalize(text).split(separator: " ").map(String.init)
+        let joined = words.map { w in w.unicodeScalars.contains { (0x0980...0x09FF).contains($0.value) } ? Commands.toLatin(w) : w }
+            .joined()
+        return String(joined.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) })
+    }
+
+    /// The consonants only, spelled the way they sound: whatsapp -> tsp, facebook -> fsbk, youtube -> tb.
+    static func skeleton(_ word: String) -> String {
+        let w = Array(word.lowercased().replacingOccurrences(of: "ph", with: "f")
+            .replacingOccurrences(of: "ck", with: "k").replacingOccurrences(of: "x", with: "ks"))
+        var out: [Character] = []
+        for (i, c) in w.enumerated() {
+            let next: Character? = i + 1 < w.count ? w[i + 1] : nil
+            var mapped: Character?
+            switch c {
+            case "c": mapped = (next == "e" || next == "i" || next == "y") ? "s" : "k"
+            case "q": mapped = "k"
+            case "z": mapped = "j"
+            case "v": mapped = "b"
+            case "a", "e", "i", "o", "u", "y", "h", "w": mapped = nil
+            default: mapped = c
+            }
+            if let m = mapped, out.last != m { out.append(m) }
+        }
+        return String(out)
     }
 }

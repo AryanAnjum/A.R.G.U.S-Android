@@ -208,7 +208,11 @@ private fun LanguageChip(model: ArgusModel) {
 }
 
 private fun statusText(model: ArgusModel): String = when (model.connection) {
-    ConnectionState.CONNECTED -> if (model.guiding) "Connected • Guiding" else "Connected • ${model.mode.title}"
+    ConnectionState.CONNECTED -> when {
+        model.findTarget.isNotEmpty() -> "Connected • Finding ${model.findTarget}"
+        model.guiding -> "Connected • Guiding"
+        else -> "Connected • ${model.mode.title}"
+    }
     ConnectionState.CONNECTING -> "Connecting…"
     ConnectionState.DISCONNECTED -> "Offline • tap ⚙ to connect to your PC"
 }

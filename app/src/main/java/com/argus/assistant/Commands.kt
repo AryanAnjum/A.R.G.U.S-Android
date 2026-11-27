@@ -146,6 +146,68 @@ object Commands {
         return argusVariants.any { v -> t == "goodbye $v" || t == "good bye $v" || t == "bye $v" || t == "sleep $v" }
     }
 
+    private val torchOn = setOf(
+        "torch on", "turn on the torch", "turn on torch", "switch on the torch", "flashlight on", "turn on the flashlight",
+        "turn on flashlight", "flash on", "turn on the flash", "turn on flash", "turn on the light", "light on",
+        "টর্চ জ্বালাও", "টর্চ জ্বালান", "টর্চ অন করো", "টর্চ অন করুন", "টর্চ চালু করো", "টর্চ চালু করুন", "টর্চ অন",
+        "ফ্ল্যাশ জ্বালাও", "ফ্ল্যাশ অন করো", "ফ্ল্যাশলাইট জ্বালাও", "ফ্ল্যাশ লাইট জ্বালাও", "লাইট জ্বালাও", "লাইট জ্বালান",
+        "বাতি জ্বালাও", "আলো জ্বালাও",
+    ).map { nfc(it) }.toSet()
+    private val torchOff = setOf(
+        "torch off", "turn off the torch", "turn off torch", "switch off the torch", "flashlight off",
+        "turn off the flashlight", "turn off flashlight", "flash off", "turn off the flash", "turn off flash",
+        "turn off the light", "light off",
+        "টর্চ বন্ধ করো", "টর্চ বন্ধ করুন", "টর্চ নেভাও", "টর্চ নিভাও", "টর্চ অফ করো", "টর্চ অফ", "ফ্ল্যাশ বন্ধ করো",
+        "ফ্ল্যাশলাইট বন্ধ করো", "লাইট বন্ধ করো", "লাইট নেভাও", "লাইট নিভাও", "বাতি নেভাও", "আলো নেভাও",
+    ).map { nfc(it) }.toSet()
+    private val cameraOn = setOf(
+        "camera on", "turn on the camera", "turn on camera", "open the camera", "open camera", "start the camera",
+        "ক্যামেরা চালু করো", "ক্যামেরা চালু করুন", "ক্যামেরা অন করো", "ক্যামেরা খোলো", "ক্যামেরা খুলুন", "ক্যামেরা অন",
+    ).map { nfc(it) }.toSet()
+    private val cameraOff = setOf(
+        "camera off", "turn off the camera", "turn off camera", "close the camera", "stop the camera",
+        "ক্যামেরা বন্ধ করো", "ক্যামেরা বন্ধ করুন", "ক্যামেরা অফ করো", "ক্যামেরা অফ",
+    ).map { nfc(it) }.toSet()
+
+    private fun command(text: String): String = stripWake(normalize(text)).removePrefix("please ").removeSuffix(" please")
+
+    /** true: turn the phone's torch on, false: off, null: not about the torch. */
+    fun torchCommand(text: String): Boolean? {
+        val t = command(text)
+        return if (t in torchOn) true else if (t in torchOff) false else null
+    }
+
+    /** true: turn ARGUS's camera on, false: off, null: not about the camera. */
+    fun cameraCommand(text: String): Boolean? {
+        val t = command(text)
+        return if (t in cameraOn) true else if (t in cameraOff) false else null
+    }
+
+    private val openEn = Regex("^(?:can you |could you )?(?:open|launch|start|run)(?: up)?(?: the| my)? (.+?)(?: app| application)?$")
+    private val openBn = Regex("^(?:আমার )?(.+?)(?: অ্যাপ| এপ| অ্যাপটা| অ্যাপটি)? (?:খোলো|খুলুন|খোল|খুলে দাও|খুলে দিন|ওপেন করো|ওপেন করুন|ওপেন কর|চালু করো|চালু করুন|চালাও|চালান)$")
+    /** Words that belong to ARGUS's own features ("start guiding", "open assistive mode"): the PC handles those. */
+    private val argusFeature = Regex(
+        "(mode|guide|guiding|guidance|walking|assistive|assist|live|screen|sign|argus|reading|camera|torch|flash|light|" +
+            "মোড|গাইড|পথ|ক্যামেরা|টর্চ|লাইট|আর্গাস)"
+    )
+
+    /** Things in a house that can be opened ("open the door"): a question for ARGUS, not an app. */
+    private val householdThings = setOf(
+        "door", "window", "fridge", "refrigerator", "tap", "box", "bottle", "lid", "curtain", "curtains", "cupboard",
+        "wardrobe", "drawer", "gate", "bag", "jar", "almirah", "eyes", "my eyes",
+        "দরজা", "দরজাটা", "জানালা", "জানলা", "ফ্রিজ", "কল", "বাক্স", "বোতল", "ঢাকনা", "পর্দা", "আলমারি", "ড্রয়ার", "গেট", "ব্যাগ",
+        "চোখ",
+    ).map { nfc(it) }.toSet()
+
+    /** "open WhatsApp" / "হোয়াটসঅ্যাপ খোলো" -> "whatsapp": the name of another app to open, else null. */
+    fun openAppName(text: String): String? {
+        val t = command(text)
+        val name = (openEn.find(t) ?: openBn.find(t))?.groupValues?.get(1)?.trim() ?: return null
+        if (name.isEmpty() || name.length > 30 || argusFeature.containsMatchIn(name) || name in householdThings) return null
+        if (isArgusWord(name.split(' ').first())) return null
+        return name
+    }
+
     fun wantsOcr(text: String): Boolean {
         val t = normalize(text)
         return ocrIntent.containsMatchIn(t) || ocrWordsBn.any { it in t }

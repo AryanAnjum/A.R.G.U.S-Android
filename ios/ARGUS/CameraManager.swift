@@ -32,6 +32,7 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             if !self.configured { self.configure() }
             guard self.configured, !self.session.isRunning else { return }
             self.session.startRunning()
+            if self.wantTorch { self.applyTorch() }
             DispatchQueue.main.async { self.isRunning = self.session.isRunning }
         }
     }
@@ -39,7 +40,10 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
     func stop() {
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
-            DispatchQueue.main.async { self.isRunning = false }
+            DispatchQueue.main.async {
+                self.isRunning = false
+                self.torchOn = false
+            }
         }
     }
 
@@ -53,10 +57,40 @@ final class CameraManager: NSObject, ObservableObject, AVCaptureVideoDataOutputS
             self.attachCamera()
             self.orientFrames()
             self.session.commitConfiguration()
+            self.applyTorch()
         }
     }
 
     private var wantFront = false
+    /// The torch (the back camera's light, kept on), for reading and finding things in a dark room.
+    @Published private(set) var torchOn = false
+    private var wantTorch = false
+
+    /// True when the back camera has a torch (every iPhone).
+    var hasTorch: Bool {
+        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)?.hasTorch ?? false
+    }
+
+    func setTorch(_ on: Bool) {
+        sessionQueue.async {
+            self.wantTorch = on
+            self.applyTorch()
+        }
+    }
+
+    /// Call on the session queue. The torch goes out when the session stops or the camera changes, so it is set again then.
+    private func applyTorch() {
+        let on: Bool
+        if let device = input?.device, device.position == .back, device.hasTorch, (try? device.lockForConfiguration()) != nil {
+            let mode: AVCaptureDevice.TorchMode = wantTorch ? .on : .off
+            if device.isTorchModeSupported(mode) { device.torchMode = mode }
+            device.unlockForConfiguration()
+            on = device.torchMode == .on
+        } else {
+            on = false
+        }
+        DispatchQueue.main.async { self.torchOn = on }
+    }
 
     /// Puts the wanted camera (back or front) on the session. Call inside begin/commitConfiguration.
     @discardableResult

@@ -20,10 +20,18 @@
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
-    <!-- Speech recognition service (Android 11+ package visibility) -->
+    <!-- Android 11+ package visibility: speech recognition, the phone's own voice (status messages),
+         and the apps the user can open by voice ("open WhatsApp") -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
 

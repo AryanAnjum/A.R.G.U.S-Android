@@ -200,7 +200,9 @@ struct ContentView: View {
 
     private var statusText: String {
         switch model.connection {
-        case .connected: return model.guiding ? "Connected • Guiding" : "Connected • \(model.mode.title)"
+        case .connected:
+            if !model.findTarget.isEmpty { return "Connected • Finding \(model.findTarget)" }
+            return model.guiding ? "Connected • Guiding" : "Connected • \(model.mode.title)"
         case .connecting: return "Connecting…"
         case .disconnected: return "Offline • tap ⚙︎ to connect to your PC"
         }
@@ -521,6 +523,20 @@ struct SettingsView: View {
                     Text("Language")
                 } footer: {
                     Text("ARGUS speaks, answers and listens in this language in every mode. Bangla is the default. \"Hey Argus\" wakes it in both languages. You can also say \"speak English\" or \"বাংলায় বলো\".")
+                }
+
+                Section {
+                    Toggle(isOn: $model.handsFree) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Hands-free")
+                            Text("Opens ready to talk, says its status out loud").font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.argusGreen)
+                } header: {
+                    Text("Blind use")
+                } footer: {
+                    Text("For a blind user: when the app opens it starts Assistive mode with the back camera and listens straight away, and it says \"connected\", \"connection lost\" and \"going to sleep\" out loud. Say \"Hey Argus, guide me\", \"where is the door\", \"torch on\" or \"open WhatsApp\".")
                 }
 
                 Section("Connected PC") {
