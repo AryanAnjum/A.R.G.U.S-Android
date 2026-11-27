@@ -165,16 +165,22 @@ struct ContentView: View {
         .padding(.top, 4)
     }
 
-    /// EN / বাং: the language ARGUS speaks. Tap to switch (or say "speak Bengali" / "speak English").
+    /// বাং | EN: the language ARGUS speaks and listens in, in every mode. Bangla is the default; tap EN for
+    /// English (or say "speak English" / "speak Bengali").
     private var languageChip: some View {
-        let current = model.replyLanguage
-        let other: ReplyLanguage = current == .english ? .bengali : .english
-        return Button { model.selectLanguage(other) } label: {
-            Text(current.short).font(.caption.weight(.semibold)).foregroundColor(.white)
-                .padding(.horizontal, 9).padding(.vertical, 5)
-                .overlay(Capsule().stroke(Color.argusTeal.opacity(0.6), lineWidth: 1))
+        HStack(spacing: 0) {
+            ForEach([ReplyLanguage.bengali, ReplyLanguage.english]) { l in
+                let active = model.replyLanguage == l
+                Button { model.selectLanguage(l) } label: {
+                    Text(l.short).font(.caption.weight(.semibold)).foregroundColor(active ? .black : .white)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Capsule().fill(active ? Color.argusTeal : Color.clear))
+                }
+                .accessibilityLabel(active ? "ARGUS speaks \(l.title)" : "Switch ARGUS to \(l.title)")
+            }
         }
-        .accessibilityLabel("ARGUS speaks \(current.title). Tap to switch to \(other.title).")
+        .padding(2)
+        .overlay(Capsule().stroke(Color.argusTeal.opacity(0.6), lineWidth: 1))
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
@@ -502,7 +508,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    ForEach(ReplyLanguage.allCases) { l in
+                    ForEach([ReplyLanguage.bengali, ReplyLanguage.english]) { l in
                         Button { model.selectLanguage(l) } label: {
                             HStack {
                                 Text(l.native == l.title ? l.title : "\(l.native) (\(l.title))").foregroundColor(.primary)
@@ -512,9 +518,9 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Language in Assistive mode")
+                    Text("Language")
                 } footer: {
-                    Text("In Assistive mode (walking guidance) ARGUS speaks this language and, in Bengali, also understands questions spoken in Bangla. Screen, Live and Sign mode stay English. You can also say \"speak Bengali\" or \"speak English\".")
+                    Text("ARGUS speaks, answers and listens in this language in every mode. Bangla is the default. \"Hey Argus\" wakes it in both languages. You can also say \"speak English\" or \"বাংলায় বলো\".")
                 }
 
                 Section("Connected PC") {

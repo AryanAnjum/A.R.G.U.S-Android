@@ -90,8 +90,9 @@ class ArgusModel(private val app: Application) {
     private var pcWantsPhone = ""
 
     // Language
-    /** English or Bengali: the language ARGUS speaks and answers in on this phone. */
-    var language by mutableStateOf(ReplyLanguage.from(prefs.getString("language", "en") ?: "en"))
+    /** Bangla (the default) or English: the language ARGUS speaks, answers and listens in on this phone,
+     *  in every mode. Saved under a new key so the English that older versions saved by themselves is dropped. */
+    var language by mutableStateOf(ReplyLanguage.from(prefs.getString("language_choice", "bn") ?: "bn"))
         private set
     private var serverHasLanguage = false
     private var translatorState = ""
@@ -421,7 +422,7 @@ class ArgusModel(private val app: Application) {
         val chosen = ReplyLanguage.from(e.optString("language", language.wire))
         if (chosen != language) {
             language = chosen
-            prefs.edit().putString("language", chosen.wire).apply()
+            prefs.edit().putString("language_choice", chosen.wire).apply()
             updateListenLanguage()
         }
         val state = e.optJSONObject("translator")?.optString("state") ?: ""
@@ -445,23 +446,24 @@ class ArgusModel(private val app: Application) {
         if (i >= 0) messages[i] = messages[i].copy(translation = parts.values.joinToString(" "))
     }
 
-    /** Assistive mode in Bengali listens in Bangla; every other mode, and English, listens in English. */
+    /** Bangla listens in Bangla in every mode ("Hey Argus" still wakes it, see Commands.findWake);
+     *  English listens in English. */
     private var bnUnavailable = false
     private var bnListenNoted = false
 
     private fun updateListenLanguage() {
-        val bangla = language == ReplyLanguage.BENGALI && mode == ArgusMode.ASSISTIVE && !bnUnavailable
+        val bangla = language == ReplyLanguage.BENGALI && !bnUnavailable
         speech.setLanguage(if (bangla) "bn-BD" else "en-US")
         if (bangla && voiceOn && !bnListenNoted) {
             bnListenNoted = true
-            system("Assistive mode listens in Bangla: say \"হেই আর্গাস\" and ask in Bangla.")
+            system("Listening in Bangla: say \"Hey Argus\" (হেই আর্গাস) and ask in Bangla. Tap EN for English.")
         }
     }
 
     fun selectLanguage(choice: ReplyLanguage) {
         if (choice == language) return
         language = choice
-        prefs.edit().putString("language", choice.wire).apply()
+        prefs.edit().putString("language_choice", choice.wire).apply()
         updateListenLanguage()
         if (connection != ConnectionState.CONNECTED) return
         if (!serverHasLanguage) {

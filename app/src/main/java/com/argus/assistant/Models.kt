@@ -29,7 +29,7 @@ enum class ReplyLanguage(val wire: String, val title: String, val native: String
     BENGALI("bn", "Bengali", "বাংলা", "বাং");
 
     companion object {
-        fun from(wire: String): ReplyLanguage = entries.firstOrNull { it.wire == wire } ?: ENGLISH
+        fun from(wire: String): ReplyLanguage = entries.firstOrNull { it.wire == wire } ?: BENGALI
     }
 }
 

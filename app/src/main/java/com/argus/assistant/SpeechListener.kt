@@ -22,7 +22,7 @@ class SpeechListener(private val context: Context) {
     var isListening = false
         private set
 
-    /** Language to recognize: "en-US", or "bn-BD" in Assistive mode with Bengali chosen. */
+    /** Language to recognize: "bn-BD" while Bangla is chosen (the default), else "en-US". */
     var language = "en-US"
         private set
 

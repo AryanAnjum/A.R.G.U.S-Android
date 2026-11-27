@@ -10,7 +10,7 @@ final class SpeechListener: NSObject, ObservableObject {
     var onPhrase: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
-    /// Language being recognized: "en-US", or Bangla in Assistive mode with Bengali chosen.
+    /// Language being recognized: Bangla while Bangla is chosen (the default), else "en-US".
     private(set) var language = "en-US"
 
     /// Pause that ends a phrase. Matches the backend's 1.0 s end-of-speech pause.

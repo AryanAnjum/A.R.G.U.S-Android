@@ -42,8 +42,9 @@ final class ArgusViewModel: ObservableObject {
     private var headTask: Task<Void, Never>?
 
     // Language
-    /// English or Bengali: the language ARGUS speaks and answers in on this iPhone.
-    @Published private(set) var replyLanguage = ReplyLanguage(rawValue: UserDefaults.standard.string(forKey: "language") ?? "en") ?? .english
+    /// Bangla (the default) or English: the language ARGUS speaks, answers and listens in on this iPhone, in every
+    /// mode. Saved under a new key so the English that older versions saved by themselves is dropped.
+    @Published private(set) var replyLanguage = ReplyLanguage(rawValue: UserDefaults.standard.string(forKey: "language_choice") ?? "bn") ?? .bengali
     private var serverHasLanguage = false
     private var translatorState = ""
     /// Bangla sentences of each reply, by sentence number, as the PC translates them.
@@ -339,7 +340,7 @@ final class ArgusViewModel: ObservableObject {
     private func languageState(_ e: [String: Any]) {
         if let chosen = ReplyLanguage(rawValue: e.string("language")), chosen != replyLanguage {
             replyLanguage = chosen
-            UserDefaults.standard.set(chosen.rawValue, forKey: "language")
+            UserDefaults.standard.set(chosen.rawValue, forKey: "language_choice")
             updateListenLanguage()
         }
         let state = (e["translator"] as? [String: Any])?.string("state") ?? ""
@@ -369,12 +370,13 @@ final class ArgusViewModel: ObservableObject {
         (translationParts[id] ?? [:]).sorted { $0.key < $1.key }.map(\.value).joined(separator: " ")
     }
 
-    /// Assistive mode in Bengali listens in Bangla; every other mode, and English, listens in English.
+    /// Bangla listens in Bangla in every mode ("Hey Argus" still wakes it, see Commands.findWake);
+    /// English listens in English.
     private var bnUnavailable = false
     private var bnListenNoted = false
 
     private func updateListenLanguage() {
-        let bangla = replyLanguage == .bengali && mode == .assistive && !bnUnavailable
+        let bangla = replyLanguage == .bengali && !bnUnavailable
         if bangla {
             if !speech.setLanguage("bn-BD") {
                 bnUnavailable = true
@@ -384,7 +386,7 @@ final class ArgusViewModel: ObservableObject {
             }
             if voiceOn && !bnListenNoted {
                 bnListenNoted = true
-                system("Assistive mode listens in Bangla: say \"হেই আর্গাস\" and ask in Bangla.")
+                system("Listening in Bangla: say \"Hey Argus\" (হেই আর্গাস) and ask in Bangla. Tap EN for English.")
             }
         } else {
             speech.setLanguage("en-US")
@@ -394,7 +396,7 @@ final class ArgusViewModel: ObservableObject {
     func selectLanguage(_ choice: ReplyLanguage) {
         guard choice != replyLanguage else { return }
         replyLanguage = choice
-        UserDefaults.standard.set(choice.rawValue, forKey: "language")
+        UserDefaults.standard.set(choice.rawValue, forKey: "language_choice")
         updateListenLanguage()
         UISelectionFeedbackGenerator().selectionChanged()
         guard connection == .connected else { return }
