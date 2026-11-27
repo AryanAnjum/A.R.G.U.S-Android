@@ -25,7 +25,10 @@ With Android Studio instead: open this folder and press Run.
 | Voice | "Hey Argus" wakes it, then every phrase is a question until "goodbye". "Stop" interrupts ARGUS |
 | Replies | Streamed text, reply audio played sentence by sentence |
 | OCR | "Read this" button, the OCR toggle, or a reading question takes a sharp 1920 px photo |
-| Guide | Walking guidance for a blind user; warnings show in orange with a buzz |
+| Hands-free (blind use) | On by default (Settings → Blind use). The app opens in Assistive mode with the back camera on and listening, and says out loud "ARGUS is ready", "connection lost, stop walking" and "going to sleep"; a beep means it heard "Hey Argus". "Hey Argus ..." cuts in while ARGUS is talking |
+| Guide | Walking guidance for a blind user ("guide me" / "পথ দেখাও"); warnings show in orange with a buzz. While guiding, pictures go every 350 ms for the PC's fast obstacle warnings, and the phone tells the PC when it is playing an answer so calm updates wait |
+| Finding things | "Where is the door?", "ফ্যানের সুইচটা কোথায়?", "find my glass of water": ARGUS says where it is and keeps guiding until it is within reach or you say "found it" / "পেয়েছি". The status line shows "Finding door" |
+| Torch, camera, other apps | "Torch on" / "টর্চ জ্বালাও", "camera off", "open WhatsApp" / "ইউটিউব খোলো" (any installed app, matched by how its name sounds) |
 | Sign language | Caption, English translation, language picker, Translate now and Clear |
 | Finding the PC | Lists ARGUS PCs on the network by itself, scans the PC app's QR code, or takes a typed address |
 
@@ -38,5 +41,6 @@ When the PC app picks **Phone** as its camera, this phone's camera turns on for 
 - `ServerFinder.kt`: finds ARGUS PCs (Bonjour `_argus._tcp`) and reads pairing links
 - `CameraController.kt`: CameraX back/front camera, frame encoding, sharp photos, QR codes
 - `ScreenShareService.kt`: Screen mode screen sharing (MediaProjection)
-- `SpeechListener.kt`, `ReplyAudioPlayer.kt`, `Commands.kt`: voice in, voice out, wake/stop/sleep words
+- `SpeechListener.kt`, `ReplyAudioPlayer.kt`, `Commands.kt`: voice in, voice out, wake/stop/sleep, torch and open-app words
+- `StatusVoice.kt`: the phone's own voice and beeps for status (hands-free); `AppLauncher.kt`: opens other apps by name
 - `ui/ArgusScreen.kt`, `ui/SettingsDialog.kt`, `ui/ArgusIcons.kt`: the screens
