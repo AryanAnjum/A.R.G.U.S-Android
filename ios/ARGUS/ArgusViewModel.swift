@@ -56,6 +56,10 @@ final class ArgusViewModel: ObservableObject {
     /// mode. Saved under a new key so the English that older versions saved by themselves is dropped.
     @Published private(set) var replyLanguage = ReplyLanguage(rawValue: UserDefaults.standard.string(forKey: "language_choice") ?? "bn") ?? .bengali
     private var serverHasLanguage = false
+    /// The PC can recognize Bangla speech this iPhone sends it (iPhones have no Bangla recognizer).
+    private var serverHearsBangla = false
+    /// Phrases sent to the PC for Bangla recognition: id -> Apple's English guess, used if no answer comes.
+    private var pendingSpeech: [String: String] = [:]
     private var translatorState = ""
     /// Bangla sentences of each reply, by sentence number, as the PC translates them.
     private var translationParts: [String: [Int: String]] = [:]
@@ -120,6 +124,7 @@ final class ArgusViewModel: ObservableObject {
         finder.start()
         socket.onEvent = { [weak self] e in self?.handle(e) }
         speech.onPhrase = { [weak self] p in self?.handlePhrase(p) }
+        speech.onPhraseAudio = { [weak self] text, sound in self?.phraseAudio(text, sound) }
         // Echo guard: when ARGUS starts or stops talking, drop what the mic heard so far, because
         // on the loudspeaker that is ARGUS's own voice, not the user.
         audio.onTalkingChanged = { [weak self] talking in
@@ -344,6 +349,8 @@ final class ArgusViewModel: ObservableObject {
             if replyLanguage == .bengali && !serverHasLanguage {
                 system("Update ARGUS on the PC to hear Bengali. Answers are in English for now.")
             }
+            serverHearsBangla = features.contains("speech_audio")
+            updateListenLanguage()
         case "language_state":
             languageState(e)
         case "argus_reply_translation":
@@ -361,6 +368,11 @@ final class ArgusViewModel: ObservableObject {
             replyAudioDue = Date().addingTimeInterval(4)  // its voice usually starts within a few seconds
             thinking = false
             finishReply(id: e.string("id"), text: e.string("text"))
+        case "speech_text":
+            // The PC's Bangla recognition of a phrase this iPhone sent (see phraseAudio).
+            guard let english = pendingSpeech.removeValue(forKey: e.string("id")) else { break }
+            let text = e.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            handlePhrase(text.isEmpty ? english : text)
         case "speech_recognized":
             if !e.bool("typed") { add(.you, e.string("text")) }
         case "perception_log":
@@ -474,25 +486,58 @@ final class ArgusViewModel: ObservableObject {
     }
 
     /// Bangla listens in Bangla in every mode ("Hey Argus" still wakes it, see Commands.findWake);
-    /// English listens in English.
-    private var bnUnavailable = false
+    /// English listens in English. iPhones have no Bangla recognizer: then each phrase's sound goes to
+    /// the PC, which recognizes the Bangla (phraseAudio), and Apple's English recognizer only finds
+    /// where a phrase starts and ends.
     private var bnListenNoted = false
+    private var bnViaPcNoted = false
+    private var bnMissingNoted = false
 
     private func updateListenLanguage() {
-        let bangla = replyLanguage == .bengali && !bnUnavailable
-        if bangla {
-            if !speech.setLanguage("bn-BD") {
-                bnUnavailable = true
-                system("This iPhone can't recognize Bangla speech, so ARGUS listens in English. "
-                       + "You can type in Bangla; ARGUS still answers in Bangla.")
-                return
-            }
+        guard replyLanguage == .bengali else {
+            speech.sendAudio = false
+            speech.setLanguage("en-US")
+            return
+        }
+        if speech.setLanguage("bn-BD") {
+            speech.sendAudio = false
             if voiceOn && !bnListenNoted {
                 bnListenNoted = true
                 system("Listening in Bangla: say \"Hey Argus\" (হেই আর্গাস) and ask in Bangla. Tap EN for English.")
             }
-        } else {
-            speech.setLanguage("en-US")
+            return
+        }
+        speech.sendAudio = serverHearsBangla
+        if serverHearsBangla {
+            if !bnViaPcNoted {
+                bnViaPcNoted = true
+                system("This iPhone can't recognize Bangla itself, so the PC listens for it. "
+                       + "Say \"Hey Argus\" and ask in Bangla.")
+            }
+        } else if !bnMissingNoted && connection == .connected {
+            bnMissingNoted = true
+            system("This iPhone can't recognize Bangla speech, so ARGUS listens in English. "
+                   + "Update ARGUS on the PC to speak Bangla to it. You can type in Bangla.")
+        }
+    }
+
+    /// A phrase heard while Bangla is chosen on an iPhone without a Bangla recognizer: the PC recognizes
+    /// its sound. Apple's English guess is used when the PC isn't connected or doesn't answer in 6 s.
+    private func phraseAudio(_ english: String, _ sound: Data) {
+        // While ARGUS talks, only a phrase that starts with "Hey Argus" counts (the echo guard), so
+        // don't send ARGUS's own voice to the PC.
+        guard connection == .connected, serverHearsBangla,
+              !isArgusTalking || Commands.wakeRemainder(english) != nil else {
+            handlePhrase(english)
+            return
+        }
+        let id = UUID().uuidString
+        pendingSpeech[id] = english
+        socket.send(["event": "speech_audio", "id": id, "audio": sound.base64EncodedString(), "rate": 16000,
+                     "language": "bn-BD", "text": english])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, let fallback = self.pendingSpeech.removeValue(forKey: id) else { return }
+            self.handlePhrase(fallback)
         }
     }
 

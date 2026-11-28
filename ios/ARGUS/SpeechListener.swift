@@ -9,6 +9,26 @@ final class SpeechListener: NSObject, ObservableObject {
 
     var onPhrase: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// With `sendAudio` on, each phrase comes here instead of `onPhrase`: Apple's English guess plus the
+    /// phrase's sound (16 kHz mono 16-bit PCM), so the PC can recognize the Bangla that iPhones can't.
+    var onPhraseAudio: ((String, Data) -> Void)?
+
+    /// Keep each phrase's sound for `onPhraseAudio` (Bangla chosen, but this iPhone has no Bangla recognizer).
+    var sendAudio = false {
+        didSet {
+            captureLock.lock()
+            capturing = sendAudio
+            captured = Data()
+            captureLock.unlock()
+        }
+    }
+    private let captureLock = NSLock()
+    private var capturing = false          // read on the audio thread, under captureLock
+    private var captured = Data()
+    private var converter: AVAudioConverter?  // used on the audio thread only
+    private static let pcm16k = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1,
+                                              interleaved: true)!
+    private static let maxCaptureBytes = 16000 * 2 * 15  // the last 15 s of a phrase at most
 
     /// Language being recognized: Bangla while Bangla is chosen (the default), else "en-US".
     private(set) var language = "en-US"
@@ -66,6 +86,7 @@ final class SpeechListener: NSObject, ObservableObject {
             if !tapInstalled {
                 input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                     self?.request?.append(buffer)
+                    self?.capture(buffer)
                 }
                 tapInstalled = true
             }
@@ -119,6 +140,9 @@ final class SpeechListener: NSObject, ObservableObject {
         if #available(iOS 16.0, *) { req.addsPunctuation = false }
         request = req
         latestText = ""
+        captureLock.lock()
+        captured = Data()
+        captureLock.unlock()
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async { self?.handle(result: result, error: error, for: req) }
         }
@@ -152,19 +176,66 @@ final class SpeechListener: NSObject, ObservableObject {
         request = nil
         task?.cancel()
         task = nil
-        if !text.isEmpty { onPhrase?(text) }
+        captureLock.lock()
+        let sound = captured
+        captured = Data()
+        captureLock.unlock()
+        if !text.isEmpty {
+            if sendAudio, let onPhraseAudio, sound.count >= 16000 * 2 / 2 {
+                onPhraseAudio(text, sound)
+            } else {
+                onPhrase?(text)
+            }
+        }
         if isListening {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.beginTask() }
         }
     }
 }
 
-/// One shared audio session: record and play together, with echo cancellation so ARGUS
-/// doesn't hear its own voice, and replies on the loudspeaker (or Bluetooth / earphones).
+extension SpeechListener {
+    /// Audio thread: the microphone's buffer as 16 kHz mono 16-bit samples, added to this phrase's sound.
+    fileprivate func capture(_ buffer: AVAudioPCMBuffer) {
+        captureLock.lock()
+        let on = capturing
+        captureLock.unlock()
+        guard on, buffer.frameLength > 0 else { return }
+        if converter == nil || converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: Self.pcm16k)
+        }
+        guard let converter else { return }
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * 16000 / buffer.format.sampleRate) + 64
+        guard let out = AVAudioPCMBuffer(pcmFormat: Self.pcm16k, frameCapacity: capacity) else { return }
+        var fed = false
+        var error: NSError?
+        _ = converter.convert(to: out, error: &error) { _, status in
+            if fed {
+                status.pointee = .noDataNow
+                return nil
+            }
+            fed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
+        let bytes = Data(bytes: samples[0], count: Int(out.frameLength) * 2)
+        captureLock.lock()
+        if capturing {
+            captured.append(bytes)
+            if captured.count > Self.maxCaptureBytes { captured.removeFirst(captured.count - Self.maxCaptureBytes) }
+        }
+        captureLock.unlock()
+    }
+}
+
+/// One shared audio session: record and play together, replies on the loudspeaker at full media volume
+/// (or Bluetooth / earphones). The "voice chat" mode was used before for its echo cancellation, but it
+/// made replies very quiet on the iPhone's loudspeaker; the app's echo guard (drop what the mic hears
+/// while ARGUS talks, unless it starts with "Hey Argus") does that job instead.
 enum AudioSessionConfig {
     static func activate() {
         let s = AVAudioSession.sharedInstance()
-        try? s.setCategory(.playAndRecord, mode: .voiceChat,
+        try? s.setCategory(.playAndRecord, mode: .default,
                            options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .duckOthers])
         try? s.setActive(true, options: [])
     }
