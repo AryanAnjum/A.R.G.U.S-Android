@@ -136,7 +136,8 @@ final class SpeechListener: NSObject, ObservableObject {
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         req.contextualStrings = language.hasPrefix("bn")
             ? ["আর্গাস", "হেই আর্গাস", "পথ দেখাও", "থামো", "গাইড বন্ধ করো"]
-            : ["Argus", "Hey Argus", "guide me", "read this", "sign mode", "assistive mode"]
+            : ["Argus", "Hey Argus", "guide me", "read this", "sign mode", "assistive mode", "live mode", "screen mode",
+               "switch to live mode", "switch to sign mode", "stop guiding", "where is the door"]
         if #available(iOS 16.0, *) { req.addsPunctuation = false }
         request = req
         latestText = ""

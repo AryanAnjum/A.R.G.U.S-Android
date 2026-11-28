@@ -68,7 +68,10 @@ object Commands {
         "oky", "yo", "ohe", "oi", "ei", "ay",
     )
     /** a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re */
-    private val argusSound = Regex("^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh)(?:t|ke|er|re)?$")
+    // The s may come out as ch / j / z: Google's Bangla recognizer writes "Hey Argus" as হেয়ার গাছ ("hair tree").
+    private val argusSound = Regex("^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh|ch|c|j|z)(?:t|ke|er|re)?$")
+    /** "hey" glued to the start of "argus": হেয়ার গাছ -> heyar + gach -> hey + argach. */
+    private val gluedPrefixes = listOf("hey", "hei", "hay", "hai", "he", "hi", "ei")
     private val argusExact = setOf("artis", "argis", "ourguess", "areguess", "augustus")
     private val repeated = Regex("(.)\\1+")
 
@@ -89,8 +92,10 @@ object Commands {
     }
 
     /** True for a word that sounds like "Argus" (argus, agus, augus, arigus, agas, আর্গাস, আগাস, ...). */
-    fun isArgusWord(word: String): Boolean {
-        val w = toLatin(word).replace(repeated, "\$1")
+    fun isArgusWord(word: String): Boolean = isArgusLatin(toLatin(word))
+
+    private fun isArgusLatin(latin: String): Boolean {
+        val w = latin.replace(repeated, "\$1")
         return w.isNotEmpty() && (w in argusExact || argusSound.matches(w))
     }
 
@@ -102,6 +107,15 @@ object Commands {
         if (i < words.size) {
             if (isArgusWord(words[i])) return words.drop(i + 1).joinToString(" ")
             if (i + 1 < words.size && isArgusWord(words[i] + words[i + 1])) return words.drop(i + 2).joinToString(" ")
+            if (i == 0) {  // "hey" and the start of "argus" heard as one word: হেয়ার গাছ (heyar gach), heyargas
+                val first = toLatin(words[0])
+                for (p in gluedPrefixes) {
+                    if (!first.startsWith(p) || first.length <= p.length) continue
+                    val rest = first.substring(p.length)
+                    if (isArgusLatin(rest)) return words.drop(1).joinToString(" ")
+                    if (words.size > 1 && isArgusLatin(rest + toLatin(words[1]))) return words.drop(2).joinToString(" ")
+                }
+            }
         }
         return null
     }

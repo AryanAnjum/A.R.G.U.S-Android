@@ -53,9 +53,12 @@ enum Commands {
         "hey", "hei", "he", "hi", "hai", "hay", "hello", "helo", "halo", "hallo", "hailo", "ok", "oke", "okay", "okey",
         "oky", "yo", "ohe", "oi", "ei", "ay",
     ]
-    /// a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re
+    /// a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re.
+    /// The s may come out as ch / j / z: Google's Bangla recognizer writes "Hey Argus" as হেয়ার গাছ ("hair tree").
     private static let argusSound = try! NSRegularExpression(
-        pattern: "^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh)(?:t|ke|er|re)?$")
+        pattern: "^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh|ch|c|j|z)(?:t|ke|er|re)?$")
+    /// "hey" glued to the start of "argus": হেয়ার গাছ -> heyar + gach -> hey + argach
+    private static let gluedPrefixes = ["hey", "hei", "hay", "hai", "he", "hi", "ei"]
     private static let argusExact: Set<String> = ["artis", "argis", "ourguess", "areguess", "augustus"]
 
     private static func text(_ scalars: Unicode.Scalar...) -> String {
@@ -95,8 +98,10 @@ enum Commands {
     }
 
     /// True for a word that sounds like "Argus" (argus, agus, augus, arigus, agas, আর্গাস, আগাস, ...).
-    static func isArgusWord(_ word: String) -> Bool {
-        let w = squeeze(toLatin(word))
+    static func isArgusWord(_ word: String) -> Bool { isArgusLatin(toLatin(word)) }
+
+    private static func isArgusLatin(_ latin: String) -> Bool {
+        let w = squeeze(latin)
         if w.isEmpty { return false }
         if argusExact.contains(w) { return true }
         return argusSound.firstMatch(in: w, range: NSRange(w.startIndex..., in: w)) != nil
@@ -111,6 +116,16 @@ enum Commands {
         if isArgusWord(words[i]) { return words.dropFirst(i + 1).joined(separator: " ") }
         if i + 1 < words.count && isArgusWord(words[i] + words[i + 1]) {
             return words.dropFirst(i + 2).joined(separator: " ")
+        }
+        if i == 0 {  // "hey" and the start of "argus" heard as one word: হেয়ার গাছ (heyar gach), heyargas
+            let first = toLatin(words[0])
+            for p in gluedPrefixes where first.hasPrefix(p) && first.count > p.count {
+                let rest = String(first.dropFirst(p.count))
+                if isArgusLatin(rest) { return words.dropFirst(1).joined(separator: " ") }
+                if words.count > 1 && isArgusLatin(rest + toLatin(words[1])) {
+                    return words.dropFirst(2).joined(separator: " ")
+                }
+            }
         }
         return nil
     }
