@@ -87,18 +87,33 @@ fun SettingsDialog(model: ArgusModel, onDismiss: () -> Unit) {
                     }
                     Footer("It is shown in the PC app's Connect phone panel. Port 8000 is added for you.")
 
-                    Section("Language in Assistive mode")
+                    Section("Language")
                     Group {
-                        for (l in ReplyLanguage.entries) {
+                        for (l in listOf(ReplyLanguage.BENGALI, ReplyLanguage.ENGLISH)) {
                             FormItem(null, if (l.native == l.title) l.title else "${l.native} (${l.title})", null,
                                      trailing = if (model.language == l) ArgusIcons.Check else null) {
                                 model.selectLanguage(l)
                             }
                         }
                     }
-                    Footer("In Assistive mode (walking guidance) ARGUS speaks this language and, in Bengali, also " +
-                           "understands questions spoken in Bangla. Screen, Live and Sign mode stay English. You can " +
-                           "also say \"speak Bengali\" or \"speak English\".")
+                    Footer("ARGUS speaks, answers and listens in this language in every mode. Bangla is the default. " +
+                           "\"Hey Argus\" wakes it in both languages. You can also say \"speak English\" or \"বাংলায় বলো\".")
+
+                    Section("Blind use")
+                    Group {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Hands-free", color = Color.White, fontSize = 16.sp)
+                                Text("Opens ready to talk, says its status out loud", color = ArgusSubtext, fontSize = 12.sp)
+                            }
+                            Switch(checked = model.handsFree, onCheckedChange = { model.chooseHandsFree(it) },
+                                   colors = SwitchDefaults.colors(checkedTrackColor = ArgusGreen))
+                        }
+                    }
+                    Footer("For a blind user: when the app opens it starts Assistive mode with the back camera and " +
+                           "listens straight away, and it says \"connected\", \"connection lost\" and \"going to sleep\" " +
+                           "out loud. Say \"Hey Argus, guide me\", \"where is the door\", \"torch on\" or \"open WhatsApp\".")
 
                     Section("Connected PC")
                     Group {

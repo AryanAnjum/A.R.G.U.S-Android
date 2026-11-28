@@ -184,21 +184,35 @@ private fun Header(model: ArgusModel, onSettings: () -> Unit) {
     }
 }
 
-/** EN / বাং: the language ARGUS speaks. Tap to switch (or say "speak Bengali" / "speak English"). */
+/** বাং | EN: the language ARGUS speaks and listens in, in every mode. Bangla is the default; tap EN for
+ *  English (or say "speak English" / "speak Bengali"). */
 @Composable
 private fun LanguageChip(model: ArgusModel) {
-    val current = model.language
-    val other = if (current == ReplyLanguage.ENGLISH) ReplyLanguage.BENGALI else ReplyLanguage.ENGLISH
-    Text(
-        current.short, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-        modifier = Modifier.clip(CircleShape).border(1.dp, ArgusTeal.copy(alpha = 0.6f), CircleShape)
-            .clickable { model.selectLanguage(other) }.padding(horizontal = 9.dp, vertical = 5.dp)
-            .semantics { contentDescription = "ARGUS speaks ${current.title}. Tap to switch to ${other.title}." },
-    )
+    Row(
+        Modifier.clip(CircleShape).border(1.dp, ArgusTeal.copy(alpha = 0.6f), CircleShape).padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (l in listOf(ReplyLanguage.BENGALI, ReplyLanguage.ENGLISH)) {
+            val active = model.language == l
+            Text(
+                l.short, color = if (active) Color.Black else Color.White, fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                modifier = Modifier.clip(CircleShape).background(if (active) ArgusTeal else Color.Transparent)
+                    .clickable { model.selectLanguage(l) }.padding(horizontal = 8.dp, vertical = 4.dp)
+                    .semantics {
+                        contentDescription = if (active) "ARGUS speaks ${l.title}" else "Switch ARGUS to ${l.title}"
+                    },
+            )
+        }
+    }
 }
 
 private fun statusText(model: ArgusModel): String = when (model.connection) {
-    ConnectionState.CONNECTED -> if (model.guiding) "Connected • Guiding" else "Connected • ${model.mode.title}"
+    ConnectionState.CONNECTED -> when {
+        model.findTarget.isNotEmpty() -> "Connected • Finding ${model.findTarget}"
+        model.guiding -> "Connected • Guiding"
+        else -> "Connected • ${model.mode.title}"
+    }
     ConnectionState.CONNECTING -> "Connecting…"
     ConnectionState.DISCONNECTED -> "Offline • tap ⚙ to connect to your PC"
 }

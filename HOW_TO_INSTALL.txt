@@ -1,0 +1,18 @@
+A.R.G.U.S. phone apps 2.6 (Android and iPhone)
+==============================================
+
+What is new:
+- Hands-free for a blind user (on by default, Settings > Blind use): the app opens in Assistive mode with
+  the back camera on and listening, and says out loud "ARGUS is ready", "connection lost, stop walking",
+  "going to sleep"; a beep means it heard "Hey Argus"
+- "Hey Argus ..." interrupts ARGUS while it talks, so questions work during guidance
+- Faster pictures while guiding (for the PC's fast obstacle warnings), "Finding door" status
+- "torch on" / "টর্চ জ্বালাও", "camera on/off", "open WhatsApp" / "ইউটিউব খোলো"
+- Needs the PC's "2026-11-28 blind home-test build" for the new guidance features (older PCs still work)
+
+Install:
+1. Copy everything in this zip over your A.R.G.U.S-Android folder (same folder names), replacing files.
+2. Push from your own account:  git add -A && git commit -m "Phone apps 2.6" && git push
+3. GitHub Actions builds both apps: "Android app" gives ARGUS-Android-apk (version 2.6),
+   "iOS app" gives the iPhone build as before (Sideloadly, see ios/README.md).
+   Both builds already passed on our branch with exactly these files.

@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)  // the screen stays on while ARGUS watches
         handleLink(intent)
+        model.appOpened()  // hands-free: listening and the camera start now, permissions are asked at once
         setContent {
             ArgusScreen(model = model, onShareScreen = ::shareScreen, onStopSharing = { ScreenShareService.stop(this) })
         }

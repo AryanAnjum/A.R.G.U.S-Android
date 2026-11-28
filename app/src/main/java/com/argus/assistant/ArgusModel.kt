@@ -56,6 +56,13 @@ class ArgusModel(private val app: Application) {
     var ocrMode by mutableStateOf(false)
     var guiding by mutableStateOf(false)
         private set
+    /** What ARGUS is helping to find ("door", "fan switch"), while it guides the user to it. */
+    var findTarget by mutableStateOf("")
+        private set
+    /** Hands-free use for a blind user: when the app opens it starts listening, turns the camera on in
+     *  Assistive mode and says out loud what the screen shows (connected, connection lost, asleep...). */
+    var handsFree by mutableStateOf(prefs.getBoolean("hands_free", true))
+        private set
     var sltAvailable by mutableStateOf(true)
         private set
     var signLanguages by mutableStateOf<List<SignLanguage>>(emptyList())
@@ -76,6 +83,8 @@ class ArgusModel(private val app: Application) {
     /** The Camera button: whether ARGUS should be looking at all. */
     var cameraEnabled by mutableStateOf(false)
         private set
+    var torchOn by mutableStateOf(false)
+        private set
     /** True while one of the phone's own cameras is running. */
     var lensRunning by mutableStateOf(false)
         private set
@@ -90,8 +99,9 @@ class ArgusModel(private val app: Application) {
     private var pcWantsPhone = ""
 
     // Language
-    /** English or Bengali: the language ARGUS speaks and answers in on this phone. */
-    var language by mutableStateOf(ReplyLanguage.from(prefs.getString("language", "en") ?: "en"))
+    /** Bangla (the default) or English: the language ARGUS speaks, answers and listens in on this phone,
+     *  in every mode. Saved under a new key so the English that older versions saved by themselves is dropped. */
+    var language by mutableStateOf(ReplyLanguage.from(prefs.getString("language_choice", "bn") ?: "bn"))
         private set
     private var serverHasLanguage = false
     private var translatorState = ""
@@ -122,6 +132,8 @@ class ArgusModel(private val app: Application) {
     private val speech = SpeechListener(app)
     private val audio = ReplyAudioPlayer(app)
     private val finder = ServerFinder(app)
+    private val voice = StatusVoice(app)
+    private val launcher = AppLauncher(app)
     private val socket = ArgusSocket()
     private val viewHttp = socket.http.newBuilder().readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS).build()
 
@@ -131,6 +143,11 @@ class ArgusModel(private val app: Application) {
     private var foreground = true
     private var nextMessageId = 1L
     private var pendingVoice = false
+    private var opened = false
+    private var everConnected = false
+    private var serverHasAudioState = false
+    private var audioStateSent = false
+    private val sendAudioIdle = Runnable { if (!audio.isPlaying) sendAudioState(false) }
     @Volatile private var remoteToken = 0
     private var remoteRunning = false
 
@@ -143,15 +160,17 @@ class ArgusModel(private val app: Application) {
     private val isArgusTalking: Boolean
         get() {
             val now = SystemClock.elapsedRealtime()
-            return audio.isPlaying || now < replyAudioDue || now - audio.lastSoundEnd < echoTailMs
+            return audio.isPlaying || voice.isTalking || now < replyAudioDue || now - audio.lastSoundEnd < echoTailMs
         }
 
     init {
         socket.onState = { s ->
+            val was = connection
             connection = s
             isConnected = s == ConnectionState.CONNECTED
             gate.connected = isConnected
             applyCamera()
+            if (was == ConnectionState.CONNECTED && s != ConnectionState.CONNECTED) connectionLost()
         }
         socket.onOpen = { url ->
             serverUrl = url
@@ -189,6 +208,8 @@ class ArgusModel(private val app: Application) {
             bnUnavailable = true
             system("This phone can't recognize Bangla speech, so ARGUS listens in English. " +
                 "Add Bangla in Settings > Google > Voice (or type in Bangla). ARGUS still answers in Bangla.")
+            say("This phone can't understand spoken Bangla yet, so speak English to me.",
+                "এই ফোন এখনো বাংলা কথা বুঝতে পারে না, তাই আমার সাথে ইংরেজিতে কথা বলুন।")
         }
         // Echo guard: when ARGUS starts or stops talking, drop what the mic heard so far, because
         // on the loudspeaker that is ARGUS's own voice, not the user.
@@ -197,6 +218,13 @@ class ArgusModel(private val app: Application) {
             if (!talking) {
                 main.postDelayed({ if (!audio.isPlaying) speech.discardCurrentPhrase() }, echoTailMs)
             }
+            // Tell the PC, so calm guidance updates wait until an answer has been heard to the end.
+            main.removeCallbacks(sendAudioIdle)
+            if (talking) sendAudioState(true) else main.postDelayed(sendAudioIdle, 700)
+        }
+        voice.onTalkingChanged = { talking ->
+            speech.discardCurrentPhrase()
+            if (!talking) main.postDelayed({ if (!voice.isTalking) speech.discardCurrentPhrase() }, 600)
         }
         gate.mode = mode
         gate.ownCamera = cameraSource != CameraSource.HEAD
@@ -305,7 +333,7 @@ class ArgusModel(private val app: Application) {
     private fun sendHello() {
         socket.send(
             JSONObject().put("event", "hello").put("client", "phone").put("mode", mode.wire)
-                .put("features", JSONArray(listOf("audio_queue", "camera_source", "screen_share", "language")))
+                .put("features", JSONArray(listOf("audio_queue", "camera_source", "screen_share", "language", "audio_state")))
                 .put("language", language.wire)
                 .put("device", "${Build.MANUFACTURER} ${Build.MODEL}".trim()).put("platform", "android")
         )
@@ -316,6 +344,68 @@ class ArgusModel(private val app: Application) {
         socket.send(JSONObject().put("event", "app_state").put("foreground", foreground))
         if (screenSharing) socket.send(JSONObject().put("event", "screen_share").put("on", true))
         system(if (pcName.isEmpty()) "Connected to ARGUS." else "Connected to ARGUS on $pcName.")
+        if (!everConnected) {
+            say("ARGUS is ready. Say Hey Argus, then your question.", "আর্গাস প্রস্তুত। হেই আর্গাস বলে আপনার প্রশ্ন করুন।")
+        } else {
+            say("Connected to ARGUS again.", "আর্গাসের সাথে আবার সংযোগ হয়েছে।")
+        }
+        everConnected = true
+    }
+
+    /** The link to the PC broke (Wi-Fi, mobile data, the PC). A blind user must hear it: guidance has stopped. */
+    private fun connectionLost() {
+        val wasGuiding = guiding
+        guiding = false
+        gate.guiding = false
+        findTarget = ""
+        thinking = false
+        audioStateSent = false
+        system("Lost the connection to ARGUS. Trying again…")
+        if (wasGuiding) {
+            say("Connection to ARGUS lost. Stop walking. I am trying again.",
+                "আর্গাসের সংযোগ বিচ্ছিন্ন হয়েছে। হাঁটা থামান। আমি আবার চেষ্টা করছি।")
+            buzzPattern()
+        } else {
+            say("Connection to ARGUS lost. I am trying again.", "আর্গাসের সংযোগ বিচ্ছিন্ন হয়েছে। আমি আবার চেষ্টা করছি।")
+        }
+    }
+
+    /** Says a status sentence out loud with the phone's own voice (hands-free only), in the chosen language. */
+    private fun say(english: String, bangla: String) {
+        if (handsFree) voice.say(english, bangla, inBangla = language == ReplyLanguage.BENGALI)
+    }
+
+    private fun sendAudioState(playing: Boolean) {
+        if (!serverHasAudioState || playing == audioStateSent) return
+        if (socket.send(JSONObject().put("event", "audio_state").put("playing", playing))) audioStateSent = playing
+    }
+
+    /**
+     * Called once when the app opens. Hands-free: Assistive mode, the camera on and listening, with
+     * Android's permission questions asked straight away, so a blind user can just start talking.
+     */
+    fun appOpened() {
+        if (opened) return
+        opened = true
+        if (!handsFree) return
+        if (mode != ArgusMode.ASSISTIVE) applyMode(ArgusMode.ASSISTIVE, tellServer = isConnected)
+        cameraEnabled = true
+        applyCamera()
+        val missing = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA).filter { !has(it) }
+        if (Manifest.permission.RECORD_AUDIO in missing) pendingVoice = true else if (!voiceOn) startVoice()
+        if (missing.isNotEmpty()) permissionRequest = missing
+        main.postDelayed({
+            if (connection != ConnectionState.CONNECTED && savedUrlList.isEmpty()) {
+                say("ARGUS is not connected to a computer yet. Ask someone to connect it in Settings.",
+                    "আর্গাস এখনো কোনো কম্পিউটারের সাথে যুক্ত নয়। কাউকে সেটিংসে গিয়ে যুক্ত করে দিতে বলুন।")
+            }
+        }, 8000)
+    }
+
+    fun chooseHandsFree(on: Boolean) {
+        handsFree = on
+        prefs.edit().putBoolean("hands_free", on).apply()
+        if (!on) voice.stop()
     }
 
     // endregion
@@ -339,6 +429,9 @@ class ArgusModel(private val app: Application) {
                 val features = e.optJSONArray("features")
                 val names = (0 until (features?.length() ?: 0)).map { features!!.optString(it) }
                 serverHasCameras = "camera_source" in names
+                serverHasAudioState = "audio_state" in names
+                audioStateSent = false
+                if (audio.isPlaying) sendAudioState(true)
                 serverHasPhoneScreen = "phone_screen" in names
                 if (cameraSource == CameraSource.HEAD && !serverHasCameras) {
                     system("Update ARGUS on the PC to use the head-mount camera. Using this phone's camera for now.")
@@ -372,7 +465,17 @@ class ArgusModel(private val app: Application) {
                 replyAudioDue = 0  // playback (and the tail after it) now guards the mic
                 audio.enqueue(e.optString("audio_base64"), e.optString("request_id"))
             }
-            "guide_status" -> guiding = e.optBoolean("on")
+            "guide_status" -> {
+                val on = e.optBoolean("on")
+                guiding = on
+                gate.guiding = on
+                findTarget = if (on) e.optString("target") else ""
+                // Guidance needs the camera: turn it on if it was off (said by voice, the camera button unseen).
+                if (on && !cameraEnabled && mode != ArgusMode.SCREEN) {
+                    cameraEnabled = true
+                    applyCamera()
+                }
+            }
             "guide_update" -> {
                 val warning = e.optBoolean("warning")
                 val english = e.optString("source")  // set when the update was spoken in Bangla
@@ -421,7 +524,7 @@ class ArgusModel(private val app: Application) {
         val chosen = ReplyLanguage.from(e.optString("language", language.wire))
         if (chosen != language) {
             language = chosen
-            prefs.edit().putString("language", chosen.wire).apply()
+            prefs.edit().putString("language_choice", chosen.wire).apply()
             updateListenLanguage()
         }
         val state = e.optJSONObject("translator")?.optString("state") ?: ""
@@ -445,23 +548,24 @@ class ArgusModel(private val app: Application) {
         if (i >= 0) messages[i] = messages[i].copy(translation = parts.values.joinToString(" "))
     }
 
-    /** Assistive mode in Bengali listens in Bangla; every other mode, and English, listens in English. */
+    /** Bangla listens in Bangla in every mode ("Hey Argus" still wakes it, see Commands.findWake);
+     *  English listens in English. */
     private var bnUnavailable = false
     private var bnListenNoted = false
 
     private fun updateListenLanguage() {
-        val bangla = language == ReplyLanguage.BENGALI && mode == ArgusMode.ASSISTIVE && !bnUnavailable
+        val bangla = language == ReplyLanguage.BENGALI && !bnUnavailable
         speech.setLanguage(if (bangla) "bn-BD" else "en-US")
         if (bangla && voiceOn && !bnListenNoted) {
             bnListenNoted = true
-            system("Assistive mode listens in Bangla: say \"হেই আর্গাস\" and ask in Bangla.")
+            system("Listening in Bangla: say \"Hey Argus\" (হেই আর্গাস) and ask in Bangla. Tap EN for English.")
         }
     }
 
     fun selectLanguage(choice: ReplyLanguage) {
         if (choice == language) return
         language = choice
-        prefs.edit().putString("language", choice.wire).apply()
+        prefs.edit().putString("language_choice", choice.wire).apply()
         updateListenLanguage()
         if (connection != ConnectionState.CONNECTED) return
         if (!serverHasLanguage) {
@@ -530,7 +634,11 @@ class ArgusModel(private val app: Application) {
             cameraEnabled = true
             system("Camera on: sign in front of it.")
         }
-        if (m != ArgusMode.ASSISTIVE) guiding = false
+        if (m != ArgusMode.ASSISTIVE) {
+            guiding = false
+            gate.guiding = false
+            findTarget = ""
+        }
         if (tellServer) {
             val event = JSONObject().put("event", "set_mode").put("mode", m.wire)
             if (m == ArgusMode.SLT) event.put("language", signLanguage)
@@ -577,6 +685,10 @@ class ArgusModel(private val app: Application) {
         }
         cameraSource = source
         prefs.edit().putString("camera", source.wire).apply()
+        if (source != CameraSource.BACK && torchOn) {
+            camera.setTorch(false)
+            torchOn = false
+        }
         gate.ownCamera = source != CameraSource.HEAD
         cameraEnabled = true
         sendCameraChoice()
@@ -626,6 +738,8 @@ class ArgusModel(private val app: Application) {
                 if (pendingVoice) startVoice()
             } else {
                 system("Allow Microphone for ARGUS in the phone's Settings.")
+                say("Please allow the microphone for ARGUS in the phone's settings.",
+                    "ফোনের সেটিংসে আর্গাসের জন্য মাইক্রোফোন চালু করুন।")
             }
             pendingVoice = false
         }
@@ -754,6 +868,7 @@ class ArgusModel(private val app: Application) {
             add(Sender.YOU, phrase)
             stopTalking()
             awake = true
+            voice.beepAsleep()
             system("Stopped. Still listening.")
             return
         }
@@ -762,13 +877,19 @@ class ArgusModel(private val app: Application) {
             stopTalking()
             awake = false
             system("Going to sleep. Say Hey Argus to wake me.")
+            say("Going to sleep. Say Hey Argus to wake me.", "আমি ঘুমাচ্ছি। জাগাতে হেই আর্গাস বলুন।")
             return
         }
-        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice.
-        if (isArgusTalking) return
+        val rest = Commands.wakeRemainder(phrase)
+        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
+        // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
+        if (isArgusTalking) {
+            if (rest == null) return
+            audio.stop()
+            voice.stop()
+        }
 
         add(Sender.YOU, phrase)
-        val rest = Commands.wakeRemainder(phrase)
         if (!awake) {
             if (rest == null) {
                 system("Heard you, but I'm asleep. Say Hey Argus.")
@@ -776,13 +897,73 @@ class ArgusModel(private val app: Application) {
             }
             awake = true
             if (rest.isEmpty()) {
+                voice.beepAwake()
                 system("Listening.")
                 return
             }
-            sendPrompt(rest)
+            ask(rest)
             return
         }
-        sendPrompt(if (rest.isNullOrEmpty()) phrase else rest)
+        if (rest != null && rest.isEmpty()) {
+            voice.beepAwake()
+            return
+        }
+        ask(if (rest.isNullOrEmpty()) phrase else rest)
+    }
+
+    /** A spoken or typed request: the phone's own commands first (torch, camera, other apps), else to ARGUS. */
+    private fun ask(text: String) {
+        Commands.torchCommand(text)?.let { on ->
+            setTorch(on)
+            return
+        }
+        Commands.cameraCommand(text)?.let { on ->
+            if (on != cameraEnabled) toggleCamera()
+            say(if (on) "Camera on." else "Camera off.", if (on) "ক্যামেরা চালু।" else "ক্যামেরা বন্ধ।")
+            return
+        }
+        Commands.openAppName(text)?.let { name ->
+            openApp(name)
+            return
+        }
+        sendPrompt(text)
+    }
+
+    /** "Torch on": the back camera's light, for reading labels and finding things in a dark room. */
+    fun setTorch(on: Boolean) {
+        if (on && (cameraSource != CameraSource.BACK || mode == ArgusMode.SCREEN)) {
+            system("The torch works with the back camera. Pick Back first.")
+            say("The torch works only with the back camera.", "টর্চ শুধু পেছনের ক্যামেরার সাথে কাজ করে।")
+            return
+        }
+        if (on && !cameraEnabled) {
+            cameraEnabled = true
+            applyCamera()
+        }
+        if (!camera.setTorch(on)) {
+            system("This phone's camera has no torch.")
+            say("This phone has no torch.", "এই ফোনে টর্চ নেই।")
+            return
+        }
+        torchOn = on
+        system(if (on) "Torch on." else "Torch off.")
+        say(if (on) "Torch on." else "Torch off.", if (on) "টর্চ জ্বালানো হয়েছে।" else "টর্চ বন্ধ করা হয়েছে।")
+    }
+
+    /** "Open WhatsApp" / "ইউটিউব খোলো": opens another app on this phone. */
+    private fun openApp(name: String) {
+        val found = launcher.find(name)
+        if (found == null) {
+            system("No app called \"$name\" on this phone.")
+            say("I couldn't find an app called $name on this phone.", "এই ফোনে $name নামের কোনো অ্যাপ পাইনি।")
+            return
+        }
+        system("Opening ${found.label}…")
+        say("Opening ${found.label}. To come back, open ARGUS again.",
+            "${found.label} খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।")
+        if (!launcher.open(found)) {
+            system("The phone didn't let ARGUS open ${found.label}.")
+        }
     }
 
     /** Typed question from the text box. */
@@ -790,7 +971,7 @@ class ArgusModel(private val app: Application) {
         val t = text.trim()
         if (t.isEmpty()) return
         add(Sender.YOU, t)
-        sendPrompt(t)
+        ask(t)
     }
 
     /** "Read this" shortcut: a sharp photo plus a reading question. */
@@ -801,6 +982,22 @@ class ArgusModel(private val app: Application) {
 
     private fun sendPrompt(text: String, forceOcr: Boolean = false) {
         audio.stop()
+        voice.stop()
+        if (!isConnected) {
+            system("Not connected to ARGUS yet. Trying again…")
+            say("I'm not connected to the ARGUS computer. I am trying again.",
+                "আর্গাস কম্পিউটারের সাথে সংযোগ নেই। আমি আবার চেষ্টা করছি।")
+            connect()
+            return
+        }
+        // Every question looks through the camera: turn it on first if it is off, and give it a moment.
+        if (!cameraEnabled && mode != ArgusMode.SCREEN && mode != ArgusMode.SLT) {
+            cameraEnabled = true
+            applyCamera()
+            system("Camera on.")
+            main.postDelayed({ sendPrompt(text, forceOcr) }, if (cameraSource == CameraSource.HEAD) 300L else 1500L)
+            return
+        }
         val wantsOcr = forceOcr || ocrMode || Commands.wantsOcr(text)
         val prompt = JSONObject().put("event", "user_prompt").put("text", text).put("mode", mode.wire).put("ocr", wantsOcr)
         // The head-mount camera and the shared screen are already on the PC at full size.
@@ -820,8 +1017,19 @@ class ArgusModel(private val app: Application) {
     fun stopTalking() {
         replyAudioDue = 0
         audio.stop()
+        voice.stop()
         thinking = false
         socket.send(JSONObject().put("event", "stop"))
+    }
+
+    /** Three long pulses: something went wrong that a blind user must notice (the connection broke). */
+    private fun buzzPattern() {
+        try {
+            val vibrator = app.getSystemService(Vibrator::class.java) ?: return
+            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 350, 150, 350, 150, 350), -1))
+        } catch (e: Exception) {
+            // no vibrator
+        }
     }
 
     private fun buzz(ms: Long) {
@@ -847,6 +1055,8 @@ class FrameGate {
     @Volatile var ownCamera = true
     /** "", "live" or "sign": the PC app is using this phone's camera. */
     @Volatile var pcWants = ""
+    /** Walking guidance (or finding something) is on: pictures go more often, for the fast obstacle warnings. */
+    @Volatile var guiding = false
     private var lastSent = 0L
 
     @Synchronized
@@ -860,6 +1070,7 @@ class FrameGate {
         val interval = when {
             sign -> FrameConfig.SIGN_INTERVAL_MS
             pcWants.isNotEmpty() -> FrameConfig.PC_VIEW_INTERVAL_MS  // the PC shows this camera as video
+            own && mode == ArgusMode.ASSISTIVE && guiding -> FrameConfig.GUIDE_INTERVAL_MS
             own && mode == ArgusMode.ASSISTIVE -> FrameConfig.ASSIST_INTERVAL_MS
             else -> FrameConfig.LIVE_INTERVAL_MS
         }
@@ -867,6 +1078,6 @@ class FrameGate {
         if (now - lastSent < interval) return null
         lastSent = now
         return if (sign) Spec(ownSign, true, FrameConfig.SIGN_PX, 70)
-        else Spec(false, false, FrameConfig.LIVE_PX, if (pcWants.isNotEmpty()) 70 else 80)
+        else Spec(false, false, FrameConfig.LIVE_PX, if (pcWants.isNotEmpty()) 70 else if (guiding) 75 else 80)
     }
 }

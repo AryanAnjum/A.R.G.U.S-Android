@@ -52,6 +52,10 @@ class CameraController(private val context: Context) {
     private var capture: ImageCapture? = null
     private var surfaceProvider: Preview.SurfaceProvider? = null
     private var wanted = false
+    private var bound: androidx.camera.core.Camera? = null
+    /** The torch (the back camera's flash, kept on), for reading and finding things in a dark room. */
+    var torchOn = false
+        private set
     private var lastQRScan = 0L
     private val qrReader = QRCodeReader()
 
@@ -69,6 +73,7 @@ class CameraController(private val context: Context) {
         } catch (e: Exception) {
             // nothing bound
         }
+        bound = null
         preview = null
         capture = null
         setRunning(false)
@@ -92,9 +97,31 @@ class CameraController(private val context: Context) {
         } catch (e: Exception) {
             // nothing bound
         }
+        bound = null
         preview = null
         capture = null
         setRunning(false)
+    }
+
+    /** Turns the torch on or off. False when this camera has no light (front cameras, some tablets). */
+    fun setTorch(on: Boolean): Boolean {
+        torchOn = on
+        val camera = bound ?: return !on || !isFront  // applied when the camera starts
+        if (on && !camera.cameraInfo.hasFlashUnit()) {
+            torchOn = false
+            return false
+        }
+        applyTorch()
+        return true
+    }
+
+    private fun applyTorch() {
+        val camera = bound ?: return
+        try {
+            if (camera.cameraInfo.hasFlashUnit()) camera.cameraControl.enableTorch(torchOn)
+        } catch (e: Exception) {
+            // the torch is busy or missing
+        }
     }
 
     fun setFront(front: Boolean) {
@@ -148,11 +175,13 @@ class CameraController(private val context: Context) {
             val lens = if (isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, lens, newPreview, analysis, newCapture)
+                bound = cameraProvider.bindToLifecycle(lifecycleOwner, lens, newPreview, analysis, newCapture)
                 preview = newPreview
                 capture = newCapture
                 setRunning(true)
+                if (torchOn) applyTorch()
             } catch (e: Exception) {
+                bound = null
                 preview = null
                 capture = null
                 setRunning(false)
