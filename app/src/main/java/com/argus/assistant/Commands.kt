@@ -185,16 +185,45 @@ object Commands {
 
     private fun command(text: String): String = stripWake(normalize(text)).removePrefix("please ").removeSuffix(" please")
 
+    /**
+     * Other ways of saying the same: Bangla as Google writes it ("টর্চটা জ্বালিয়ে দাও") and Bangla as an
+     * English recognizer writes it ("torch jalao", "torch chala", "camera bondho koro"). The whole phrase must
+     * be the command, so ARGUS's own sentences ("... or say torch on") never match. Same as Commands.swift.
+     */
+    private fun deviceRx(word: String, thingEn: String, verbEn: String, thingBn: String, verbBn: String): Regex {
+        val tailEn = "(?: (?:koro|karo|kor|kar|koren|korun|kore dao|kore den|kore din|den|din|dao|do))?"
+        val tailBn = "(?: (?:করো|করুন|কর|করে দাও|করে দিন|করে দে|দাও|দিন|দে))?"
+        val pattern = "^(?:please |প্লিজ |আমার )?(?:(?:turn|switch) $word (?:the |my )?$thingEn" +
+            "|(?:turn|switch) (?:the |my )?$thingEn $word" +
+            "|(?:the |my )?$thingEn(?: ta| ti)? $verbEn$tailEn" +
+            "|$thingBn(?: ?(?:টা|টি))? $verbBn$tailBn)$"
+        return Regex(nfc(pattern))
+    }
+    private const val TORCH_EN = "(?:torch|tourch|torch light|flash light|flashlight|flash|light)"
+    private const val TORCH_BN = "(?:টর্চ|টর্চলাইট|টর্চ লাইট|টচ|ফ্ল্যাশ|ফ্লাশ|ফ্ল্যাশলাইট|ফ্ল্যাশ লাইট|লাইট|বাতি|আলো)"
+    private val torchOnRx = deviceRx("on", TORCH_EN, "(?:on|jal\\w*|jwal\\w*|jol\\w*|jel\\w*|chal\\w*)",
+        TORCH_BN, "(?:অন|চালু|জ্বাল\\S*|জাল\\S*|জ্বেল\\S*|জেল\\S*)")
+    private val torchOffRx = deviceRx("off", TORCH_EN, "(?:off|of|nev\\w*|neb\\w*|nib\\w*|niv\\w*|bon\\w*|bandh\\w*|band)",
+        TORCH_BN, "(?:অফ|বন্ধ|নেভ\\S*|নিভ\\S*)")
+    private val cameraOnRx = deviceRx("on", "camera", "(?:on|chal\\w*|khol\\w*|open)",
+        "(?:ক্যামেরা|কেমেরা)", "(?:অন|চালু|খোল\\S*|খুল\\S*)")
+    private val cameraOffRx = deviceRx("off", "camera", "(?:off|of|bon\\w*|bandh\\w*|band|close)",
+        "(?:ক্যামেরা|কেমেরা)", "(?:অফ|বন্ধ)")
+
     /** true: turn the phone's torch on, false: off, null: not about the torch. */
     fun torchCommand(text: String): Boolean? {
         val t = command(text)
-        return if (t in torchOn) true else if (t in torchOff) false else null
+        if (t in torchOn || torchOnRx.matches(t)) return true
+        if (t in torchOff || torchOffRx.matches(t)) return false
+        return null
     }
 
     /** true: turn ARGUS's camera on, false: off, null: not about the camera. */
     fun cameraCommand(text: String): Boolean? {
         val t = command(text)
-        return if (t in cameraOn) true else if (t in cameraOff) false else null
+        if (t in cameraOn || cameraOnRx.matches(t)) return true
+        if (t in cameraOff || cameraOffRx.matches(t)) return false
+        return null
     }
 
     private val openEn = Regex("^(?:can you |could you )?(?:open|launch|start|run)(?: up)?(?: the| my)? (.+?)(?: app| application)?$")

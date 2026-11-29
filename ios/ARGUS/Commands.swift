@@ -215,16 +215,49 @@ enum Commands {
         return t
     }
 
+    /// Other ways of saying the same: Bangla as Google writes it ("টর্চটা জ্বালিয়ে দাও") and Bangla as an
+    /// English recognizer writes it ("torch jalao", "torch chala", "camera bondho koro"). The whole phrase must
+    /// be the command, so ARGUS's own sentences ("... or say torch on") never match. Same as Commands.kt.
+    private static func deviceRx(_ word: String, _ thingEn: String, _ verbEn: String, _ thingBn: String,
+                                 _ verbBn: String) -> NSRegularExpression {
+        let tailEn = "(?: (?:koro|karo|kor|kar|koren|korun|kore dao|kore den|kore din|den|din|dao|do))?"
+        let tailBn = "(?: (?:করো|করুন|কর|করে দাও|করে দিন|করে দে|দাও|দিন|দে))?"
+        let pattern = "^(?:please |প্লিজ |আমার )?(?:(?:turn|switch) \(word) (?:the |my )?\(thingEn)"
+            + "|(?:turn|switch) (?:the |my )?\(thingEn) \(word)"
+            + "|(?:the |my )?\(thingEn)(?: ta| ti)? \(verbEn)\(tailEn)"
+            + "|\(thingBn)(?: ?(?:টা|টি))? \(verbBn)\(tailBn))$"
+        return try! NSRegularExpression(pattern: pattern.precomposedStringWithCanonicalMapping)
+    }
+    private static let torchEn = "(?:torch|tourch|torch light|flash light|flashlight|flash|light)"
+    private static let torchBn = "(?:টর্চ|টর্চলাইট|টর্চ লাইট|টচ|ফ্ল্যাশ|ফ্লাশ|ফ্ল্যাশলাইট|ফ্ল্যাশ লাইট|লাইট|বাতি|আলো)"
+    private static let torchOnRx = deviceRx("on", torchEn, "(?:on|jal\\w*|jwal\\w*|jol\\w*|jel\\w*|chal\\w*)",
+                                            torchBn, "(?:অন|চালু|জ্বাল\\S*|জাল\\S*|জ্বেল\\S*|জেল\\S*)")
+    private static let torchOffRx = deviceRx("off", torchEn,
+                                             "(?:off|of|nev\\w*|neb\\w*|nib\\w*|niv\\w*|bon\\w*|bandh\\w*|band)",
+                                             torchBn, "(?:অফ|বন্ধ|নেভ\\S*|নিভ\\S*)")
+    private static let cameraOnRx = deviceRx("on", "camera", "(?:on|chal\\w*|khol\\w*|open)",
+                                             "(?:ক্যামেরা|কেমেরা)", "(?:অন|চালু|খোল\\S*|খুল\\S*)")
+    private static let cameraOffRx = deviceRx("off", "camera", "(?:off|of|bon\\w*|bandh\\w*|band|close)",
+                                              "(?:ক্যামেরা|কেমেরা)", "(?:অফ|বন্ধ)")
+
+    private static func matches(_ rx: NSRegularExpression, _ t: String) -> Bool {
+        rx.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+    }
+
     /// true: turn the iPhone's torch on, false: off, nil: not about the torch.
     static func torchCommand(_ text: String) -> Bool? {
         let t = command(text)
-        return torchOn.contains(t) ? true : torchOff.contains(t) ? false : nil
+        if torchOn.contains(t) || matches(torchOnRx, t) { return true }
+        if torchOff.contains(t) || matches(torchOffRx, t) { return false }
+        return nil
     }
 
     /// true: turn ARGUS's camera on, false: off, nil: not about the camera.
     static func cameraCommand(_ text: String) -> Bool? {
         let t = command(text)
-        return cameraOn.contains(t) ? true : cameraOff.contains(t) ? false : nil
+        if cameraOn.contains(t) || matches(cameraOnRx, t) { return true }
+        if cameraOff.contains(t) || matches(cameraOffRx, t) { return false }
+        return nil
     }
 
     private static let openEn = try! NSRegularExpression(

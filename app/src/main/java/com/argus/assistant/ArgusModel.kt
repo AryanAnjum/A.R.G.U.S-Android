@@ -881,6 +881,20 @@ class ArgusModel(private val app: Application) {
             return
         }
         val rest = Commands.wakeRemainder(phrase)
+        // "Torch on" / "টর্চ জ্বালাও" and the camera commands work without "Hey Argus", also while ARGUS talks
+        // (it tells a user in a dark room to say "torch on"). The whole phrase must be the command, so ARGUS's
+        // own sentences don't match, and its "Torch on." heard back within a few seconds is ignored.
+        deviceCommand(phrase)?.let { device ->
+            val last = lastDevice
+            if (last != null && last.first == device && SystemClock.elapsedRealtime() - last.second < 8_000) return
+            if (isArgusTalking) {
+                audio.stop()
+                voice.stop()
+            }
+            add(Sender.YOU, phrase)
+            run(device)
+            return
+        }
         // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
         // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
         if (isArgusTalking) {
@@ -911,15 +925,30 @@ class ArgusModel(private val app: Application) {
         ask(if (rest.isNullOrEmpty()) phrase else rest)
     }
 
-    /** A spoken or typed request: the phone's own commands first (torch, camera, other apps), else to ARGUS. */
-    private fun ask(text: String) {
-        Commands.torchCommand(text)?.let { on ->
+    /** "torch on" -> ("torch", true), "camera off" -> ("camera", false); null when it is something else. */
+    private fun deviceCommand(text: String): Pair<String, Boolean>? {
+        Commands.torchCommand(text)?.let { return "torch" to it }
+        Commands.cameraCommand(text)?.let { return "camera" to it }
+        return null
+    }
+
+    private var lastDevice: Pair<Pair<String, Boolean>, Long>? = null
+
+    private fun run(device: Pair<String, Boolean>) {
+        lastDevice = device to SystemClock.elapsedRealtime()
+        val on = device.second
+        if (device.first == "torch") {
             setTorch(on)
-            return
-        }
-        Commands.cameraCommand(text)?.let { on ->
+        } else {
             if (on != cameraEnabled) toggleCamera()
             say(if (on) "Camera on." else "Camera off.", if (on) "ক্যামেরা চালু।" else "ক্যামেরা বন্ধ।")
+        }
+    }
+
+    /** A spoken or typed request: the phone's own commands first (torch, camera, other apps), else to ARGUS. */
+    private fun ask(text: String) {
+        deviceCommand(text)?.let { device ->
+            run(device)
             return
         }
         Commands.openAppName(text)?.let { name ->

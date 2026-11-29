@@ -786,6 +786,19 @@ final class ArgusViewModel: ObservableObject {
             return
         }
         let rest = Commands.wakeRemainder(phrase)
+        // "Torch on" / "টর্চ জ্বালাও" and the camera commands work without "Hey Argus", also while ARGUS talks
+        // (it tells a user in a dark room to say "torch on"). The whole phrase must be the command, so ARGUS's
+        // own sentences don't match, and its "Torch on." heard back within a few seconds is ignored.
+        if let device = deviceCommand(phrase) {
+            if let last = lastDevice, last.command == device, Date().timeIntervalSince(last.at) < 8 { return }
+            if isArgusTalking {
+                audio.stop()
+                voice.stop()
+            }
+            add(.you, phrase)
+            run(device)
+            return
+        }
         // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
         // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
         if isArgusTalking {
@@ -816,15 +829,31 @@ final class ArgusViewModel: ObservableObject {
         ask(rest ?? phrase)
     }
 
-    /// A spoken or typed request: the iPhone's own commands first (torch, camera, other apps), else to ARGUS.
-    private func ask(_ text: String) {
-        if let on = Commands.torchCommand(text) {
+    private enum DeviceCommand: Equatable { case torch(Bool), camera(Bool) }
+    private var lastDevice: (command: DeviceCommand, at: Date)?
+
+    /// The torch or camera command in a phrase, nil when it is something else.
+    private func deviceCommand(_ phrase: String) -> DeviceCommand? {
+        if let on = Commands.torchCommand(phrase) { return .torch(on) }
+        if let on = Commands.cameraCommand(phrase) { return .camera(on) }
+        return nil
+    }
+
+    private func run(_ device: DeviceCommand) {
+        lastDevice = (device, Date())
+        switch device {
+        case .torch(let on):
             setTorch(on)
-            return
-        }
-        if let on = Commands.cameraCommand(text) {
+        case .camera(let on):
             if on != cameraEnabled { toggleCamera() }
             say(on ? "Camera on." : "Camera off.", on ? "ক্যামেরা চালু।" : "ক্যামেরা বন্ধ।")
+        }
+    }
+
+    /// A spoken or typed request: the iPhone's own commands first (torch, camera, other apps), else to ARGUS.
+    private func ask(_ text: String) {
+        if let device = deviceCommand(text) {
+            run(device)
             return
         }
         if let name = Commands.openAppName(text) {
