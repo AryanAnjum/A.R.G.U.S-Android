@@ -371,8 +371,13 @@ class ArgusModel(private val app: Application) {
     }
 
     /** Says a status sentence out loud with the phone's own voice (hands-free only), in the chosen language. */
+    /**
+     * The phone's own voice ("ARGUS is ready", "connected", "torch on") speaks English: the phone's Bangla
+     * voice sounded strange in testing. ARGUS's answers still come in Bangla from the PC's voice.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun say(english: String, bangla: String) {
-        if (handsFree) voice.say(english, bangla, inBangla = language == ReplyLanguage.BENGALI)
+        if (handsFree) voice.say(english)
     }
 
     private fun sendAudioState(playing: Boolean) {

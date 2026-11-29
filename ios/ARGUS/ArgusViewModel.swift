@@ -293,8 +293,10 @@ final class ArgusViewModel: ObservableObject {
     }
 
     /// Says a status sentence out loud with the iPhone's own voice (hands-free only), in the chosen language.
+    /// The iPhone's own voice ("ARGUS is ready", "connected", "torch on") speaks English: the iPhone's Bangla
+    /// voice sounded strange in testing. ARGUS's answers still come in Bangla from the PC's voice.
     private func say(_ english: String, _ bangla: String) {
-        if handsFree { voice.say(english, bangla: bangla, inBangla: replyLanguage == .bengali) }
+        if handsFree { voice.say(english) }
     }
 
     private func sendAudioState(_ playing: Bool) {
