@@ -99,9 +99,10 @@ class ArgusModel(private val app: Application) {
     private var pcWantsPhone = ""
 
     // Language
-    /** Bangla (the default) or English: the language ARGUS speaks, answers and listens in on this phone,
-     *  in every mode. Saved under a new key so the English that older versions saved by themselves is dropped. */
-    var language by mutableStateOf(ReplyLanguage.from(prefs.getString("language_choice", "bn") ?: "bn"))
+    /** Bangla or English: the language ARGUS speaks, answers and listens in on this phone, in every mode.
+     *  Every start is in Bangla (a home test started in English because English had been picked the day
+     *  before); the EN button switches for this session. */
+    var language by mutableStateOf(ReplyLanguage.BENGALI)
         private set
     private var serverHasLanguage = false
     private var translatorState = ""
@@ -202,30 +203,31 @@ class ArgusModel(private val app: Application) {
             }
         }
         speech.onPhrase = { phrase -> handlePhrase(phrase) }
-        speech.onPartial = { text -> partial = text }
+        speech.onPartial = { text ->
+            partial = text
+            userMaySpeak(text)
+        }
         speech.onError = { message -> system(message) }
         speech.onLanguageUnavailable = {
-            bnUnavailable = true
-            system("This phone can't recognize Bangla speech, so ARGUS listens in English. " +
-                "Add Bangla in Settings > Google > Voice (or type in Bangla). ARGUS still answers in Bangla.")
-            say("This phone can't understand spoken Bangla yet, so speak English to me.",
-                "এই ফোন এখনো বাংলা কথা বুঝতে পারে না, তাই আমার সাথে ইংরেজিতে কথা বলুন।")
-        }
-        // Echo guard: when ARGUS starts or stops talking, drop what the mic heard so far, because
-        // on the loudspeaker that is ARGUS's own voice, not the user.
-        audio.onTalkingChanged = { talking ->
-            speech.discardCurrentPhrase()
-            if (!talking) {
-                main.postDelayed({ if (!audio.isPlaying) speech.discardCurrentPhrase() }, echoTailMs)
+            if (!bnBreakNoted) {
+                bnBreakNoted = true
+                system("The phone's speech service didn't take Bangla just now, so ARGUS listens in English for " +
+                    "30 seconds, then in Bangla again. If this keeps happening, add Bangla in Settings > Google > " +
+                    "Voice > Offline speech recognition.")
             }
+        }
+        speech.onLanguageBack = { system("Listening in Bangla again.") }
+        // ARGUS's voice is not thrown away as it starts and stops any more: during walking guidance it talks
+        // nearly all the time, and the user's question was thrown away with it. What the mic hears is compared
+        // with what ARGUS just said instead (isEcho).
+        audio.onTalkingChanged = { talking ->
             // Tell the PC, so calm guidance updates wait until an answer has been heard to the end.
             main.removeCallbacks(sendAudioIdle)
             if (talking) sendAudioState(true) else main.postDelayed(sendAudioIdle, 700)
         }
-        voice.onTalkingChanged = { talking ->
-            speech.discardCurrentPhrase()
-            if (!talking) main.postDelayed({ if (!voice.isTalking) speech.discardCurrentPhrase() }, 600)
-        }
+        // The phone's own short status voice ("Yes?", "Torch on.") is thrown away as it starts and ends: the
+        // user's answer comes right after it.
+        voice.onTalkingChanged = { speech.discardCurrentPhrase() }
         gate.mode = mode
         gate.ownCamera = cameraSource != CameraSource.HEAD
         camera.setFront(cameraSource == CameraSource.FRONT)
@@ -246,10 +248,27 @@ class ArgusModel(private val app: Application) {
     /** Connects to the saved PC unless already connected or connecting (called when the app comes to the front). */
     fun connect() {
         finder.start()
+        scheduleScan(4_000)
         val saved = savedUrlList
         if (connection != ConnectionState.DISCONNECTED || saved.isEmpty()) return
         // Try the address that worked last time first.
         socket.connect(if (serverUrl in saved) listOf(serverUrl) + saved.filter { it != serverUrl } else saved)
+    }
+
+    /** Not connected a few seconds after opening (or after the link broke): look for the PC on the whole
+     *  network, every 20 seconds until it is found. Bonjour alone missed it in a home test, and the saved
+     *  address was old because the router gave the PC a new one. */
+    private val scanLoop = object : Runnable {
+        override fun run() {
+            if (!foreground || connection == ConnectionState.CONNECTED) return
+            if (!scanningQR) finder.scan()
+            main.postDelayed(this, 20_000)
+        }
+    }
+
+    private fun scheduleScan(delayMs: Long) {
+        main.removeCallbacks(scanLoop)
+        main.postDelayed(scanLoop, delayMs)
     }
 
     /** Connects to a PC picked from the list, scanned from the QR code, or typed in. */
@@ -293,6 +312,7 @@ class ArgusModel(private val app: Application) {
             if (voiceOn) speech.start()
         } else {
             finder.stop()
+            main.removeCallbacks(scanLoop)
             // Android only lets an app use the microphone in the background while it is sharing the screen.
             if (!screenSharing) speech.stop()
         }
@@ -354,6 +374,7 @@ class ArgusModel(private val app: Application) {
 
     /** The link to the PC broke (Wi-Fi, mobile data, the PC). A blind user must hear it: guidance has stopped. */
     private fun connectionLost() {
+        scheduleScan(6_000)
         val wasGuiding = guiding
         guiding = false
         gate.guiding = false
@@ -377,8 +398,59 @@ class ArgusModel(private val app: Application) {
      */
     @Suppress("UNUSED_PARAMETER")
     private fun say(english: String, bangla: String) {
-        if (handsFree) voice.say(english)
+        if (handsFree) {
+            argusSaid(english)
+            voice.say(english)
+        }
     }
+
+    // region Echo check: what the mic hears while ARGUS talks on the loudspeaker is mostly ARGUS itself
+
+    /** Words ARGUS said lately (its Bangla and English), with when. */
+    private val recentArgus = ArrayDeque<Pair<Long, Set<String>>>()
+
+    private fun argusSaid(text: String) {
+        val words = Commands.normalize(text).split(' ').filter { it.isNotEmpty() }.toSet()
+        if (words.isEmpty()) return
+        recentArgus.addLast(SystemClock.elapsedRealtime() to words)
+        while (recentArgus.size > 12) recentArgus.removeFirst()
+    }
+
+    /** True when ARGUS talked within the last few seconds (the mic may still be hearing it). */
+    private val argusTalkedLately: Boolean
+        get() = isArgusTalking || SystemClock.elapsedRealtime() - audio.lastSoundEnd < 4000
+
+    /**
+     * True when a phrase heard while ARGUS talked is ARGUS's own voice: all its words, or most words of a
+     * longer phrase, were in what ARGUS just said. "দরজা কোথায়" after ARGUS said "বামে দরজা।" is the user.
+     */
+    private fun isEcho(normalized: String): Boolean {
+        val words = normalized.split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return true
+        val now = SystemClock.elapsedRealtime()
+        while (recentArgus.isNotEmpty() && now - recentArgus.first().first > 20_000) recentArgus.removeFirst()
+        val said = HashSet<String>()
+        for (r in recentArgus) said.addAll(r.second)
+        val matched = words.count { it in said }
+        return matched == words.size || (words.size >= 4 && matched * 10 >= words.size * 7)
+    }
+
+    private var serverHasUserSpeaking = false
+    private var userSpeakingSent = 0L
+
+    /** The user started talking during walking guidance: the PC holds its next updates so they are heard. */
+    private fun userMaySpeak(partialText: String) {
+        if (!guiding || !serverHasUserSpeaking || !isConnected) return
+        val normalized = Commands.normalize(partialText)
+        if (normalized.split(' ').count { it.isNotEmpty() } < 2) return
+        if (argusTalkedLately && Commands.wakeRemainder(partialText) == null && isEcho(normalized)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - userSpeakingSent < 1500) return
+        userSpeakingSent = now
+        socket.send(JSONObject().put("event", "user_speaking"))
+    }
+
+    // endregion
 
     private fun sendAudioState(playing: Boolean) {
         if (!serverHasAudioState || playing == audioStateSent) return
@@ -438,6 +510,7 @@ class ArgusModel(private val app: Application) {
                 audioStateSent = false
                 if (audio.isPlaying) sendAudioState(true)
                 serverHasPhoneScreen = "phone_screen" in names
+                serverHasUserSpeaking = "user_speaking" in names
                 if (cameraSource == CameraSource.HEAD && !serverHasCameras) {
                     system("Update ARGUS on the PC to use the head-mount camera. Using this phone's camera for now.")
                     selectCamera(CameraSource.BACK)
@@ -451,7 +524,10 @@ class ArgusModel(private val app: Application) {
                 }
             }
             "language_state" -> languageState(e)
-            "argus_reply_translation" -> addTranslation(e.optString("id"), e.optInt("seq"), e.optString("text"))
+            "argus_reply_translation" -> {
+                argusSaid(e.optString("text"))
+                addTranslation(e.optString("id"), e.optInt("seq"), e.optString("text"))
+            }
             "mode_changed" -> ArgusMode.from(e.optString("mode"))?.let { applyMode(it, tellServer = false) }
             "argus_reply_start" -> {
                 thinking = true
@@ -461,6 +537,7 @@ class ArgusModel(private val app: Application) {
             "argus_reply" -> {
                 replyAudioDue = SystemClock.elapsedRealtime() + 4000  // its voice usually starts within a few seconds
                 thinking = false
+                argusSaid(e.optString("text"))
                 finishReply(e.optString("id"), e.optString("text"))
             }
             "speech_recognized" -> if (!e.optBoolean("typed")) add(Sender.YOU, e.optString("text"))
@@ -484,6 +561,8 @@ class ArgusModel(private val app: Application) {
             "guide_update" -> {
                 val warning = e.optBoolean("warning")
                 val english = e.optString("source")  // set when the update was spoken in Bangla
+                argusSaid(e.optString("text"))
+                argusSaid(english)
                 if (english.isEmpty()) add(Sender.ARGUS, e.optString("text"), isWarning = warning)
                 else add(Sender.ARGUS, english, isWarning = warning, translation = e.optString("text"))
                 if (warning) buzz(180)
@@ -529,7 +608,6 @@ class ArgusModel(private val app: Application) {
         val chosen = ReplyLanguage.from(e.optString("language", language.wire))
         if (chosen != language) {
             language = chosen
-            prefs.edit().putString("language_choice", chosen.wire).apply()
             updateListenLanguage()
         }
         val state = e.optJSONObject("translator")?.optString("state") ?: ""
@@ -555,11 +633,11 @@ class ArgusModel(private val app: Application) {
 
     /** Bangla listens in Bangla in every mode ("Hey Argus" still wakes it, see Commands.findWake);
      *  English listens in English. */
-    private var bnUnavailable = false
+    private var bnBreakNoted = false
     private var bnListenNoted = false
 
     private fun updateListenLanguage() {
-        val bangla = language == ReplyLanguage.BENGALI && !bnUnavailable
+        val bangla = language == ReplyLanguage.BENGALI
         speech.setLanguage(if (bangla) "bn-BD" else "en-US")
         if (bangla && voiceOn && !bnListenNoted) {
             bnListenNoted = true
@@ -570,7 +648,6 @@ class ArgusModel(private val app: Application) {
     fun selectLanguage(choice: ReplyLanguage) {
         if (choice == language) return
         language = choice
-        prefs.edit().putString("language_choice", choice.wire).apply()
         updateListenLanguage()
         if (connection != ConnectionState.CONNECTED) return
         if (!serverHasLanguage) {
@@ -868,6 +945,14 @@ class ArgusModel(private val app: Application) {
     private fun handlePhrase(phrase: String) {
         val normalized = Commands.normalize(phrase)
         if (normalized.isEmpty()) return
+        // ARGUS's own "থামুন!" (Stop!) heard back must not stop ARGUS: "থামো", "stop" or "চুপ" from the user do.
+        // A torch or camera command is ARGUS's echo only right as it is said ("... বলুন টর্চ জ্বালাও।"): the user
+        // saying it a moment later, as ARGUS asked, is the user.
+        // During a short English break (the phone refused Bangla), ARGUS's Bangla voice comes out as English
+        // nonsense ("sadhan Apna Samay"), which no word check catches: anything but "Hey Argus" is dropped then.
+        val englishBreak = language == ReplyLanguage.BENGALI && !speech.language.startsWith("bn")
+        if (Commands.wakeRemainder(phrase) == null && (englishBreak || isEcho(normalized)) &&
+            (if (deviceCommand(phrase) != null) isArgusTalking else argusTalkedLately)) return
 
         if (Commands.isStop(normalized)) {
             add(Sender.YOU, phrase)
@@ -900,34 +985,47 @@ class ArgusModel(private val app: Application) {
             run(device)
             return
         }
-        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
-        // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
+        // While ARGUS talks (or just after), what the mic hears may be ARGUS's own voice: a phrase made of
+        // ARGUS's last words was dropped above. Anything else is the user: ARGUS stops talking and listens.
         if (isArgusTalking) {
-            if (rest == null) return
             audio.stop()
             voice.stop()
         }
 
-        add(Sender.YOU, phrase)
-        if (!awake) {
-            if (rest == null) {
+        // "hey August" / "হেয়ার গাছ" are shown as what the user meant
+        add(Sender.YOU, when {
+            rest == null -> phrase
+            rest.isEmpty() -> "Hey Argus"
+            else -> "Hey Argus, $rest"
+        })
+        if (rest != null && rest.isEmpty()) {
+            // A bare "Hey Argus": a beep alone was lost under walking guidance, so ARGUS stops talking,
+            // says it is listening, and the PC holds guidance while the question comes.
+            awake = true
+            listening()
+            return
+        }
+        if (!awake && rest == null) {
+            // During walking guidance ARGUS listens without "Hey Argus" (it talks nearly all the time, and a
+            // blind tester's "where am I?" went unheard). Single words are left out: noise, or a word of ARGUS.
+            if (!guiding || normalized.split(' ').count { it.isNotEmpty() } < 2) {
                 system("Heard you, but I'm asleep. Say Hey Argus.")
                 return
             }
-            awake = true
-            if (rest.isEmpty()) {
-                voice.beepAwake()
-                system("Listening.")
-                return
-            }
-            ask(rest)
-            return
         }
-        if (rest != null && rest.isEmpty()) {
-            voice.beepAwake()
-            return
-        }
+        if (rest != null) awake = true
         ask(if (rest.isNullOrEmpty()) phrase else rest)
+    }
+
+    /** "Hey Argus" with nothing after it: ready for the question. */
+    private fun listening() {
+        voice.beepAwake()
+        system("Listening.")
+        say("Yes?", "বলুন।")
+        if (guiding && serverHasUserSpeaking) {
+            userSpeakingSent = SystemClock.elapsedRealtime()
+            socket.send(JSONObject().put("event", "user_speaking"))
+        }
     }
 
     /** "torch on" -> ("torch", true), "camera off" -> ("camera", false); null when it is something else. */

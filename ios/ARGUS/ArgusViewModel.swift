@@ -54,7 +54,9 @@ final class ArgusViewModel: ObservableObject {
     // Language
     /// Bangla (the default) or English: the language ARGUS speaks, answers and listens in on this iPhone, in every
     /// mode. Saved under a new key so the English that older versions saved by themselves is dropped.
-    @Published private(set) var replyLanguage = ReplyLanguage(rawValue: UserDefaults.standard.string(forKey: "language_choice") ?? "bn") ?? .bengali
+    /// Every start is in Bangla (a home test started in English because English had been picked the day before);
+    /// the EN button switches for this session.
+    @Published private(set) var replyLanguage = ReplyLanguage.bengali
     private var serverHasLanguage = false
     /// The PC can recognize Bangla speech this iPhone sends it (iPhones have no Bangla recognizer).
     private var serverHearsBangla = false
@@ -125,17 +127,11 @@ final class ArgusViewModel: ObservableObject {
         socket.onEvent = { [weak self] e in self?.handle(e) }
         speech.onPhrase = { [weak self] p in self?.handlePhrase(p) }
         speech.onPhraseAudio = { [weak self] text, sound in self?.phraseAudio(text, sound) }
-        // Echo guard: when ARGUS starts or stops talking, drop what the mic heard so far, because
-        // on the loudspeaker that is ARGUS's own voice, not the user.
+        // ARGUS's voice is not thrown away as it starts and stops any more: during walking guidance it talks
+        // nearly all the time, and the user's question was thrown away with it. What the mic hears is compared
+        // with what ARGUS just said instead (isEcho).
         audio.onTalkingChanged = { [weak self] talking in
             guard let self else { return }
-            self.speech.discardCurrentPhrase()
-            if !talking {
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.echoTail) { [weak self] in
-                    guard let self, !self.audio.isPlaying else { return }
-                    self.speech.discardCurrentPhrase()
-                }
-            }
             // Tell the PC, so calm guidance updates wait until an answer has been heard to the end.
             self.audioIdleWork?.cancel()
             if talking {
@@ -149,16 +145,9 @@ final class ArgusViewModel: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
             }
         }
-        voice.onTalkingChanged = { [weak self] talking in
-            guard let self else { return }
-            self.speech.discardCurrentPhrase()
-            if !talking {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                    guard let self, !self.voice.isTalking else { return }
-                    self.speech.discardCurrentPhrase()
-                }
-            }
-        }
+        // The iPhone's own short status voice ("Yes?", "Torch on.") is thrown away as it starts and ends: the
+        // user's answer comes right after it.
+        voice.onTalkingChanged = { [weak self] _ in self?.speech.discardCurrentPhrase() }
         speech.onError = { [weak self] m in self?.system(m) }
         frameGate.update(mode: mode)
         updateListenLanguage()
@@ -296,8 +285,41 @@ final class ArgusViewModel: ObservableObject {
     /// The iPhone's own voice ("ARGUS is ready", "connected", "torch on") speaks English: the iPhone's Bangla
     /// voice sounded strange in testing. ARGUS's answers still come in Bangla from the PC's voice.
     private func say(_ english: String, _ bangla: String) {
-        if handsFree { voice.say(english) }
+        if handsFree {
+            argusSaid(english)
+            voice.say(english)
+        }
     }
+
+    // MARK: - Echo check: what the mic hears while ARGUS talks on the loudspeaker is mostly ARGUS itself
+
+    /// Words ARGUS said lately (its Bangla and English), with when.
+    private var recentArgus: [(at: Date, words: Set<String>)] = []
+
+    private func argusSaid(_ text: String) {
+        let words = Set(Commands.normalize(text).split(separator: " ").map(String.init))
+        guard !words.isEmpty else { return }
+        recentArgus.append((Date(), words))
+        if recentArgus.count > 12 { recentArgus.removeFirst(recentArgus.count - 12) }
+    }
+
+    /// True when ARGUS talked within the last few seconds (the mic may still be hearing it).
+    private var argusTalkedLately: Bool {
+        isArgusTalking || Date().timeIntervalSince(audio.lastSoundEnd) < 4
+    }
+
+    /// True when a phrase heard while ARGUS talked is ARGUS's own voice: all its words, or most words of a
+    /// longer phrase, were in what ARGUS just said. "দরজা কোথায়" after ARGUS said "বামে দরজা।" is the user.
+    private func isEcho(_ normalized: String) -> Bool {
+        let words = normalized.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return true }
+        recentArgus.removeAll { Date().timeIntervalSince($0.at) > 20 }
+        let said = recentArgus.reduce(into: Set<String>()) { $0.formUnion($1.words) }
+        let matched = words.filter { said.contains($0) }.count
+        return matched == words.count || (words.count >= 4 && matched * 10 >= words.count * 7)
+    }
+
+    private var serverHasUserSpeaking = false
 
     private func sendAudioState(_ playing: Bool) {
         guard serverHasAudioState, playing != audioStateSent, connection == .connected else { return }
@@ -340,6 +362,7 @@ final class ArgusViewModel: ObservableObject {
             audioStateSent = false
             if audio.isPlaying { sendAudioState(true) }
             serverHasPhoneScreen = features.contains("phone_screen")
+            serverHasUserSpeaking = features.contains("user_speaking")
             if cameraSource == .head && !serverHasCameras {
                 system("Update ARGUS on the PC to use the head-mount camera. Using this iPhone's camera for now.")
                 selectCamera(.back)
@@ -356,6 +379,7 @@ final class ArgusViewModel: ObservableObject {
         case "language_state":
             languageState(e)
         case "argus_reply_translation":
+            argusSaid(e.string("text"))
             addTranslation(id: e.string("id"), seq: (e["seq"] as? NSNumber)?.intValue ?? 0, text: e.string("text"))
         case "camera_state":
             cameraState(e)
@@ -369,6 +393,7 @@ final class ArgusViewModel: ObservableObject {
         case "argus_reply":
             replyAudioDue = Date().addingTimeInterval(4)  // its voice usually starts within a few seconds
             thinking = false
+            argusSaid(e.string("text"))
             finishReply(id: e.string("id"), text: e.string("text"))
         case "speech_text":
             // The PC's Bangla recognition of a phrase this iPhone sent (see phraseAudio).
@@ -399,6 +424,8 @@ final class ArgusViewModel: ObservableObject {
             var m = ChatMessage(sender: .argus, text: e.string("text"))
             m.isWarning = e.bool("warning")
             let english = e.string("source")  // set when the update was spoken in Bangla
+            argusSaid(m.text)
+            argusSaid(english)
             if !english.isEmpty {
                 m.translation = m.text
                 m.text = english
@@ -457,7 +484,6 @@ final class ArgusViewModel: ObservableObject {
     private func languageState(_ e: [String: Any]) {
         if let chosen = ReplyLanguage(rawValue: e.string("language")), chosen != replyLanguage {
             replyLanguage = chosen
-            UserDefaults.standard.set(chosen.rawValue, forKey: "language_choice")
             updateListenLanguage()
         }
         let state = (e["translator"] as? [String: Any])?.string("state") ?? ""
@@ -526,11 +552,11 @@ final class ArgusViewModel: ObservableObject {
     /// A phrase heard while Bangla is chosen on an iPhone without a Bangla recognizer: the PC recognizes
     /// its sound. Apple's English guess is used when the PC isn't connected or doesn't answer in 6 s.
     private func phraseAudio(_ english: String, _ sound: Data) {
-        // While ARGUS talks, only a phrase that starts with "Hey Argus" counts (the echo guard), so
-        // don't send ARGUS's own voice to the PC.
-        guard connection == .connected, serverHearsBangla,
-              !isArgusTalking || Commands.wakeRemainder(english) != nil else {
-            handlePhrase(english)
+        // Apple's English guess of Bangla is nonsense, so while ARGUS talks only "Hey Argus" counts in it.
+        // The PC's Bangla text is checked against what ARGUS said (isEcho), so the user's question is heard.
+        let talked = argusTalkedLately && Commands.wakeRemainder(english) == nil
+        guard connection == .connected, serverHearsBangla else {
+            if !talked { handlePhrase(english) }
             return
         }
         let id = UUID().uuidString
@@ -539,14 +565,13 @@ final class ArgusViewModel: ObservableObject {
                      "language": "bn-BD", "text": english])
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
             guard let self, let fallback = self.pendingSpeech.removeValue(forKey: id) else { return }
-            self.handlePhrase(fallback)
+            if !talked { self.handlePhrase(fallback) }
         }
     }
 
     func selectLanguage(_ choice: ReplyLanguage) {
         guard choice != replyLanguage else { return }
         replyLanguage = choice
-        UserDefaults.standard.set(choice.rawValue, forKey: "language_choice")
         updateListenLanguage()
         UISelectionFeedbackGenerator().selectionChanged()
         guard connection == .connected else { return }
@@ -770,6 +795,13 @@ final class ArgusViewModel: ObservableObject {
     private func handlePhrase(_ phrase: String) {
         let normalized = Commands.normalize(phrase)
         guard !normalized.isEmpty else { return }
+        // ARGUS's own "থামুন!" (Stop!) heard back must not stop ARGUS: "থামো", "stop" or "চুপ" from the user do.
+        // A torch or camera command is ARGUS's echo only right as it is said ("... বলুন টর্চ জ্বালাও।"): the user
+        // saying it a moment later, as ARGUS asked, is the user.
+        if Commands.wakeRemainder(phrase) == nil, isEcho(normalized),
+           (deviceCommand(phrase) != nil ? isArgusTalking : argusTalkedLately) {
+            return
+        }
 
         if Commands.isStop(normalized) {
             add(.you, phrase)
@@ -801,34 +833,40 @@ final class ArgusViewModel: ObservableObject {
             run(device)
             return
         }
-        // While ARGUS is talking, ignore anything but stop so it doesn't answer its own voice. A phrase
-        // that starts with "Hey Argus" is the user, not ARGUS: it interrupts and is answered.
+        // While ARGUS talks (or just after), what the mic hears may be ARGUS's own voice: a phrase made of
+        // ARGUS's last words was dropped above. Anything else is the user: ARGUS stops talking and listens.
         if isArgusTalking {
-            guard rest != nil else { return }
             audio.stop()
             voice.stop()
         }
 
-        add(.you, phrase)
-        if !awake {
-            guard let rest else {
+        // "hey August" / "হেয়ার গাছ" are shown as what the user meant
+        add(.you, rest == nil ? phrase : rest!.isEmpty ? "Hey Argus" : "Hey Argus, \(rest!)")
+        if rest == "" {
+            // A bare "Hey Argus": a beep alone was lost under walking guidance, so ARGUS stops talking,
+            // says it is listening, and the PC holds guidance while the question comes.
+            awake = true
+            listening()
+            return
+        }
+        if !awake && rest == nil {
+            // During walking guidance ARGUS listens without "Hey Argus" (it talks nearly all the time, and a
+            // blind tester's "where am I?" went unheard). Single words are left out: noise, or a word of ARGUS.
+            guard guiding, normalized.split(separator: " ").count >= 2 else {
                 system("Heard you, but I'm asleep. Say Hey Argus.")
                 return
             }
-            awake = true
-            if rest.isEmpty {
-                voice.beepAwake()
-                system("Listening.")
-                return
-            }
-            ask(rest)
-            return
         }
-        if rest == "" {
-            voice.beepAwake()
-            return
-        }
-        ask(rest ?? phrase)
+        if rest != nil { awake = true }
+        ask(rest.map { $0.isEmpty ? phrase : $0 } ?? phrase)
+    }
+
+    /// "Hey Argus" with nothing after it: ready for the question.
+    private func listening() {
+        voice.beepAwake()
+        system("Listening.")
+        say("Yes?", "বলুন।")
+        if guiding && serverHasUserSpeaking { socket.send(["event": "user_speaking"]) }
     }
 
     private enum DeviceCommand: Equatable { case torch(Bool), camera(Bool) }

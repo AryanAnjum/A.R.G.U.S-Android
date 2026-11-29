@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -17,16 +18,28 @@ class SpeechListener(private val context: Context) {
     var onPhrase: ((String) -> Unit)? = null
     var onPartial: ((String) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
-    /** The phone can't recognize this language (no Bangla on its speech service): listening goes back to English. */
+    /** The phone's speech service refused Bangla several times running: English for [englishForMs], then
+     *  Bangla is tried again. */
     var onLanguageUnavailable: ((String) -> Unit)? = null
+    /** Listening is back in the chosen language after such a break. */
+    var onLanguageBack: ((String) -> Unit)? = null
     var isListening = false
         private set
 
-    /** Language to recognize: "bn-BD" while Bangla is chosen (the default), else "en-US". */
+    /** Language being recognized now: "bn-BD" while Bangla is chosen (the default), else "en-US". */
     var language = "en-US"
         private set
+    /** The language chosen. [language] differs only during a short English break (see onLanguageUnavailable). */
+    private var wanted = "en-US"
+    private var langFailures = 0
+    private var firstLangFailure = 0L
+    private var englishUntil = 0L
+    private val englishForMs = 30_000L
 
     fun setLanguage(tag: String) {
+        wanted = tag
+        langFailures = 0
+        englishUntil = 0L
         if (tag == language) return
         language = tag
         if (isListening) {
@@ -92,6 +105,13 @@ class SpeechListener(private val context: Context) {
 
     private fun begin() {
         if (!isListening) return
+        if (language != wanted && SystemClock.elapsedRealtime() >= englishUntil) {
+            // the English break is over: Bangla again (a home test stayed in English for good after one refusal)
+            language = wanted
+            langFailures = 0
+            destroyRecognizer()
+            onLanguageBack?.invoke(wanted)
+        }
         val mine = ++round
         val r = recognizer ?: try {
             SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
@@ -117,6 +137,7 @@ class SpeechListener(private val context: Context) {
                 if (mine != round) return
                 onPartial?.invoke("")
                 val text = best(results)
+                if (language == wanted) langFailures = 0
                 restart(50)
                 if (!text.isNullOrBlank()) onPhrase?.invoke(text.trim())
             }
@@ -135,13 +156,25 @@ class SpeechListener(private val context: Context) {
                         onError?.invoke("Allow Microphone for ARGUS in Settings.")
                         stop()
                     }
-                    // 12 / 13: language not supported / not available on this phone (Android 12 and newer)
+                    // 12 / 13: language not supported / not available right now (Android 12 and newer). The
+                    // Google app also says this for a moment now and then, so Bangla is tried again; only when it
+                    // keeps refusing does listening switch to English, and only for a while.
                     12, 13 -> if (language != "en-US") {
-                        val failed = language
-                        language = "en-US"
-                        onLanguageUnavailable?.invoke(failed)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - firstLangFailure > 60_000) {
+                            firstLangFailure = now
+                            langFailures = 0
+                        }
+                        langFailures++
                         destroyRecognizer()
-                        restart(200)
+                        if (langFailures >= 3) {
+                            val failed = language
+                            language = "en-US"
+                            englishUntil = now + englishForMs
+                            langFailures = 0
+                            onLanguageUnavailable?.invoke(failed)
+                        }
+                        restart(if (langFailures == 0) 200 else 400)
                     } else {
                         destroyRecognizer()
                         restart(1500)
