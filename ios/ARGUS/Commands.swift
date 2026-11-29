@@ -163,6 +163,58 @@ enum Commands {
         return findWake(t)
     }
 
+    /// "Hey Argus" later in a phrase that started while ARGUS was talking ("সামনে দেয়াল হেই আর্গাস আমি কোথায়"):
+    /// what follows it, or nil. Only used for such phrases: the start is ARGUS's own voice.
+    static func wakeAnywhere(_ text: String) -> String? {
+        let words = normalize(text).split(separator: " ").map(String.init)
+        guard words.count > 1 else { return nil }
+        for i in 1..<words.count {
+            if let rest = wakeRemainder(words[i...].joined(separator: " ")) { return rest }
+        }
+        return nil
+    }
+
+    /// One spelling for a word in the echo check: speech recognition writes ARGUS's own Bangla back a little
+    /// differently (হাঁটুন / হাটুন, পরিষ্কার / পরিস্কার, য় / য).
+    static func echoKey(_ word: String) -> String {
+        var out = String.UnicodeScalarView()
+        for s in word.precomposedStringWithCanonicalMapping.lowercased().unicodeScalars {
+            if echoDrop.contains(s.value) { continue }
+            if let to = echoMap[s.value], let r = Unicode.Scalar(to) {
+                out.append(r)
+            } else {
+                out.append(s)
+            }
+        }
+        return String(out)
+    }
+    /// Chandrabindu, nukta, hasanta and visarga are left out.
+    private static let echoDrop: Set<UInt32> = [0x0981, 0x09BC, 0x09CD, 0x0983]
+    /// ষ শ -> স, ণ -> ন, ী -> ি, ূ -> ু, ৎ -> ত, য় য -> জ, ড় -> র, ঢ় -> ঢ
+    private static let echoMap: [UInt32: UInt32] = [
+        0x09B7: 0x09B8, 0x09B6: 0x09B8, 0x09A3: 0x09A8, 0x09C0: 0x09BF, 0x09C2: 0x09C1, 0x09CE: 0x09A4,
+        0x09DF: 0x099C, 0x09AF: 0x099C, 0x09DC: 0x09B0, 0x09DD: 0x09A2,
+    ]
+
+    /// Two echo keys close enough to be the same word heard twice (one letter off, two in long words).
+    static func similarWord(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let x = Array(a.unicodeScalars), y = Array(b.unicodeScalars)
+        let shortest = min(x.count, y.count)
+        if shortest < 4 || abs(x.count - y.count) > 2 { return false }
+        var prev = Array(0...y.count)
+        var cur = [Int](repeating: 0, count: y.count + 1)
+        for i in 1...x.count {
+            cur[0] = i
+            for j in 1...y.count {
+                cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1))
+            }
+            swap(&prev, &cur)
+        }
+        let d = prev[y.count]
+        return d <= 1 || (shortest >= 7 && d <= 2)
+    }
+
     private static func stripWake(_ t: String) -> String {
         for wake in allWakeForms where t.hasPrefix(wake + " ") {
             return String(t.dropFirst(wake.count + 1))

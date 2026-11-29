@@ -17,6 +17,9 @@ import android.speech.SpeechRecognizer
 class SpeechListener(private val context: Context) {
     var onPhrase: ((String) -> Unit)? = null
     var onPartial: ((String) -> Unit)? = null
+    /** A phrase starts being heard (once per phrase): the app notes whether ARGUS was talking right then. */
+    var onSpeechStart: (() -> Unit)? = null
+    private var startReported = false
     var onError: ((String) -> Unit)? = null
     /** The phone's speech service refused Bangla several times running: English for [englishForMs], then
      *  Bangla is tried again. */
@@ -113,6 +116,7 @@ class SpeechListener(private val context: Context) {
             onLanguageBack?.invoke(wanted)
         }
         val mine = ++round
+        startReported = false
         val r = recognizer ?: try {
             SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
         } catch (e: Exception) {
@@ -122,7 +126,9 @@ class SpeechListener(private val context: Context) {
         }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() {
+                if (mine == round) speechStarted()
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
@@ -130,7 +136,10 @@ class SpeechListener(private val context: Context) {
 
             override fun onPartialResults(partialResults: Bundle?) {
                 if (mine != round) return
-                best(partialResults)?.let { onPartial?.invoke(it) }
+                best(partialResults)?.let {
+                    if (it.isNotBlank()) speechStarted()
+                    onPartial?.invoke(it)
+                }
             }
 
             override fun onResults(results: Bundle?) {
@@ -213,6 +222,12 @@ class SpeechListener(private val context: Context) {
             destroyRecognizer()
             restart(1500)
         }
+    }
+
+    private fun speechStarted() {
+        if (startReported) return
+        startReported = true
+        onSpeechStart?.invoke()
     }
 
     private fun best(results: Bundle?): String? =

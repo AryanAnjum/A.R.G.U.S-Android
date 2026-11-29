@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
@@ -157,6 +159,22 @@ class ArgusModel(private val app: Application) {
     /** Until when a reply's voice is still expected (between its text and its first audio clip). */
     private var replyAudioDue = 0L
 
+    /** ARGUS's voice is coming out of the phone right now (or stopped a moment ago): the mic hears it. */
+    private val argusAudible: Boolean
+        get() = audio.isPlaying || voice.isTalking || SystemClock.elapsedRealtime() - audio.lastSoundEnd < 600
+
+    /** The phrase being heard started while ARGUS's voice played on the loudspeaker (see handlePhrase). */
+    private var phraseOverlap = false
+    private var overlapNoteAt = 0L
+    private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    /** Earphones or a headset: the mic can't hear ARGUS, so nothing it hears is ARGUS's own voice. */
+    private fun privateAudio(): Boolean = try {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in PRIVATE_OUTPUTS }
+    } catch (e: Exception) {
+        false
+    }
+
     /** True while ARGUS is speaking, between two sentences of a reply, or just after it finished. */
     private val isArgusTalking: Boolean
         get() {
@@ -202,7 +220,12 @@ class ArgusModel(private val app: Application) {
                 }
             }
         }
-        speech.onPhrase = { phrase -> handlePhrase(phrase) }
+        speech.onPhrase = { phrase ->
+            val overlapped = phraseOverlap
+            phraseOverlap = false
+            handlePhrase(phrase, overlapped)
+        }
+        speech.onSpeechStart = { phraseOverlap = argusAudible && !privateAudio() }
         speech.onPartial = { text ->
             partial = text
             userMaySpeak(text)
@@ -410,7 +433,7 @@ class ArgusModel(private val app: Application) {
     private val recentArgus = ArrayDeque<Pair<Long, Set<String>>>()
 
     private fun argusSaid(text: String) {
-        val words = Commands.normalize(text).split(' ').filter { it.isNotEmpty() }.toSet()
+        val words = Commands.normalize(text).split(' ').filter { it.isNotEmpty() }.map { Commands.echoKey(it) }.toSet()
         if (words.isEmpty()) return
         recentArgus.addLast(SystemClock.elapsedRealtime() to words)
         while (recentArgus.size > 12) recentArgus.removeFirst()
@@ -422,17 +445,18 @@ class ArgusModel(private val app: Application) {
 
     /**
      * True when a phrase heard while ARGUS talked is ARGUS's own voice: all its words, or most words of a
-     * longer phrase, were in what ARGUS just said. "দরজা কোথায়" after ARGUS said "বামে দরজা।" is the user.
+     * longer phrase, were in what ARGUS just said (a letter off counts: "হাটুন" for "হাঁটুন"). "দরজা কোথায়"
+     * after ARGUS said "বামে দরজা।" is the user.
      */
     private fun isEcho(normalized: String): Boolean {
-        val words = normalized.split(' ').filter { it.isNotEmpty() }
+        val words = normalized.split(' ').filter { it.isNotEmpty() }.map { Commands.echoKey(it) }
         if (words.isEmpty()) return true
         val now = SystemClock.elapsedRealtime()
         while (recentArgus.isNotEmpty() && now - recentArgus.first().first > 20_000) recentArgus.removeFirst()
         val said = HashSet<String>()
         for (r in recentArgus) said.addAll(r.second)
-        val matched = words.count { it in said }
-        return matched == words.size || (words.size >= 4 && matched * 10 >= words.size * 7)
+        val matched = words.count { w -> w in said || said.any { Commands.similarWord(w, it) } }
+        return matched == words.size || (words.size >= 4 && matched * 10 >= words.size * 6)
     }
 
     private var serverHasUserSpeaking = false
@@ -443,7 +467,9 @@ class ArgusModel(private val app: Application) {
         if (!guiding || !serverHasUserSpeaking || !isConnected) return
         val normalized = Commands.normalize(partialText)
         if (normalized.split(' ').count { it.isNotEmpty() } < 2) return
-        if (argusTalkedLately && Commands.wakeRemainder(partialText) == null && isEcho(normalized)) return
+        val wake = Commands.wakeRemainder(partialText) != null || Commands.wakeAnywhere(partialText) != null
+        if (phraseOverlap && !wake) return  // started while ARGUS talked: ARGUS's own voice
+        if (argusTalkedLately && !wake && isEcho(normalized)) return
         val now = SystemClock.elapsedRealtime()
         if (now - userSpeakingSent < 1500) return
         userSpeakingSent = now
@@ -942,16 +968,29 @@ class ArgusModel(private val app: Application) {
      * Same flow as the iPhone app: stop and sleep are handled on the phone,
      * "Hey Argus" wakes it, and once awake every phrase is a question until "goodbye".
      */
-    private fun handlePhrase(phrase: String) {
+    private fun handlePhrase(phrase: String, overlapped: Boolean = false) {
         val normalized = Commands.normalize(phrase)
         if (normalized.isEmpty()) return
+        // "Hey Argus" first, or later in a phrase that began with ARGUS's own voice
+        val rest = Commands.wakeRemainder(phrase) ?: if (overlapped) Commands.wakeAnywhere(phrase) else null
+        // A phrase that began while ARGUS's voice played on the loudspeaker is ARGUS's own voice coming back
+        // ("সামনে বেসিন" heard as "সামনে মেশিন", "সামনে করিডোর" as "Samne Kudi To", which no word check catches),
+        // unless it has "Hey Argus" in it, or is the user's own "stop" or "torch on". With earphones it never
+        // counts as overlapping. Questions asked in ARGUS's pauses need no "Hey Argus" while guiding.
+        if (overlapped && rest == null) {
+            val userCommand = (Commands.isStop(normalized) || deviceCommand(phrase) != null) && !isEcho(normalized)
+            if (!userCommand) {
+                heardWhileTalking(normalized)
+                return
+            }
+        }
         // ARGUS's own "থামুন!" (Stop!) heard back must not stop ARGUS: "থামো", "stop" or "চুপ" from the user do.
         // A torch or camera command is ARGUS's echo only right as it is said ("... বলুন টর্চ জ্বালাও।"): the user
         // saying it a moment later, as ARGUS asked, is the user.
         // During a short English break (the phone refused Bangla), ARGUS's Bangla voice comes out as English
         // nonsense ("sadhan Apna Samay"), which no word check catches: anything but "Hey Argus" is dropped then.
         val englishBreak = language == ReplyLanguage.BENGALI && !speech.language.startsWith("bn")
-        if (Commands.wakeRemainder(phrase) == null && (englishBreak || isEcho(normalized)) &&
+        if (rest == null && (englishBreak || isEcho(normalized)) &&
             (if (deviceCommand(phrase) != null) isArgusTalking else argusTalkedLately)) return
 
         if (Commands.isStop(normalized)) {
@@ -970,7 +1009,6 @@ class ArgusModel(private val app: Application) {
             say("Going to sleep. Say Hey Argus to wake me.", "আমি ঘুমাচ্ছি। জাগাতে হেই আর্গাস বলুন।")
             return
         }
-        val rest = Commands.wakeRemainder(phrase)
         // "Torch on" / "টর্চ জ্বালাও" and the camera commands work without "Hey Argus", also while ARGUS talks
         // (it tells a user in a dark room to say "torch on"). The whole phrase must be the command, so ARGUS's
         // own sentences don't match, and its "Torch on." heard back within a few seconds is ignored.
@@ -1015,6 +1053,14 @@ class ArgusModel(private val app: Application) {
         }
         if (rest != null) awake = true
         ask(if (rest.isNullOrEmpty()) phrase else rest)
+    }
+
+    /** A phrase dropped because ARGUS was talking: shown (not said) now and then, so a tester knows why. */
+    private fun heardWhileTalking(normalized: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (normalized.split(' ').count { it.isNotEmpty() } < 3 || isEcho(normalized) || now - overlapNoteAt < 30_000) return
+        overlapNoteAt = now
+        system("I was talking, so I didn't take that. Say Hey Argus first to ask while I talk.")
     }
 
     /** "Hey Argus" with nothing after it: ready for the question. */
@@ -1213,3 +1259,9 @@ class FrameGate {
         else Spec(false, false, FrameConfig.LIVE_PX, if (pcWants.isNotEmpty()) 70 else if (guiding) 75 else 80)
     }
 }
+
+/** Outputs only the user hears: the mic can't pick up ARGUS's voice from them. 26 is TYPE_BLE_HEADSET. */
+private val PRIVATE_OUTPUTS = setOf(
+    AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+    AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_USB_HEADSET, 26,
+)

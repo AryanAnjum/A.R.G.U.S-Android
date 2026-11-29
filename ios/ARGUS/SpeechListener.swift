@@ -9,6 +9,10 @@ final class SpeechListener: NSObject, ObservableObject {
 
     var onPhrase: ((String) -> Void)?
     var onError: ((String) -> Void)?
+    /// A phrase starts being heard (its first words, once per phrase): the app notes whether ARGUS was talking.
+    var onSpeechStart: (() -> Void)?
+    /// What has been heard of the phrase so far.
+    var onPartial: ((String) -> Void)?
     /// With `sendAudio` on, each phrase comes here instead of `onPhrase`: Apple's English guess plus the
     /// phrase's sound (16 kHz mono 16-bit PCM), so the PC can recognize the Bangla that iPhones can't.
     var onPhraseAudio: ((String, Data) -> Void)?
@@ -152,8 +156,11 @@ final class SpeechListener: NSObject, ObservableObject {
     private func handle(result: SFSpeechRecognitionResult?, error: Error?, for req: SFSpeechAudioBufferRecognitionRequest) {
         guard req === request else { return }  // a result from a task we already replaced
         if let result {
-            latestText = result.bestTranscription.formattedString
+            let heard = result.bestTranscription.formattedString
+            if latestText.isEmpty && !heard.trimmingCharacters(in: .whitespaces).isEmpty { onSpeechStart?() }
+            latestText = heard
             partial = latestText
+            onPartial?(latestText)
             silenceTimer?.invalidate()
             if result.isFinal {
                 finishPhrase()

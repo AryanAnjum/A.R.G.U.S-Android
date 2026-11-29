@@ -144,6 +144,66 @@ object Commands {
         return findWake(t)
     }
 
+    /**
+     * "Hey Argus" later in a phrase that started while ARGUS was talking ("সামনে দেয়াল হেই আর্গাস আমি কোথায়"):
+     * what follows it, or null. Only used for such phrases: the start is ARGUS's own voice.
+     */
+    fun wakeAnywhere(text: String): String? {
+        val words = normalize(text).split(' ').filter { it.isNotEmpty() }
+        for (i in 1 until words.size) {
+            wakeRemainder(words.drop(i).joinToString(" "))?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * One spelling for a word in the echo check: speech recognition writes ARGUS's own Bangla back a little
+     * differently (হাঁটুন / হাটুন, পরিষ্কার / পরিস্কার, য় / য).
+     */
+    fun echoKey(word: String): String {
+        val out = StringBuilder(word.length)
+        for (c in nfc(word).lowercase(Locale.US)) {
+            when (c) {
+                '\u0981', '\u09BC', '\u09CD', '\u0983' -> {}  // chandrabindu, nukta, hasanta, visarga
+                '\u09B7', '\u09B6' -> out.append('\u09B8')     // ষ শ -> স
+                '\u09A3' -> out.append('\u09A8')                // ণ -> ন
+                '\u09C0' -> out.append('\u09BF')                // ী -> ি
+                '\u09C2' -> out.append('\u09C1')                // ূ -> ু
+                '\u09CE' -> out.append('\u09A4')                // ৎ -> ত
+                '\u09DF', '\u09AF' -> out.append('\u099C')     // য় য -> জ
+                '\u09DC' -> out.append('\u09B0')                // ড় -> র
+                '\u09DD' -> out.append('\u09A2')                // ঢ় -> ঢ
+                else -> out.append(c)
+            }
+        }
+        return out.toString()
+    }
+
+    /** Two echo keys close enough to be the same word heard twice (one letter off, two in long words). */
+    fun similarWord(a: String, b: String): Boolean {
+        if (a == b) return true
+        val shortest = minOf(a.length, b.length)
+        if (shortest < 4 || kotlin.math.abs(a.length - b.length) > 2) return false
+        val d = editDistance(a, b)
+        return d <= 1 || (shortest >= 7 && d <= 2)
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        var prev = IntArray(b.length + 1) { it }
+        var cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            }
+            val t = prev
+            prev = cur
+            cur = t
+        }
+        return prev[b.length]
+    }
+
     private fun stripWake(t: String): String {
         for (wake in wakeForms) if (t.startsWith("$wake ")) return t.substring(wake.length + 1)
         return findWake(t)?.takeIf { it.isNotEmpty() } ?: t

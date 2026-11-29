@@ -60,8 +60,9 @@ final class ArgusViewModel: ObservableObject {
     private var serverHasLanguage = false
     /// The PC can recognize Bangla speech this iPhone sends it (iPhones have no Bangla recognizer).
     private var serverHearsBangla = false
-    /// Phrases sent to the PC for Bangla recognition: id -> Apple's English guess, used if no answer comes.
-    private var pendingSpeech: [String: String] = [:]
+    /// Phrases sent to the PC for Bangla recognition: id -> Apple's English guess (used if no answer comes)
+    /// and whether the phrase began while ARGUS was talking.
+    private var pendingSpeech: [String: (text: String, overlapped: Bool)] = [:]
     private var translatorState = ""
     /// Bangla sentences of each reply, by sentence number, as the PC translates them.
     private var translationParts: [String: [Int: String]] = [:]
@@ -98,6 +99,28 @@ final class ArgusViewModel: ObservableObject {
     /// Until when a reply's voice is still expected (between its text and its first audio clip).
     private var replyAudioDue = Date.distantPast
 
+    /// ARGUS's voice is coming out of the iPhone right now (or stopped a moment ago): the mic hears it.
+    private var argusAudible: Bool {
+        audio.isPlaying || voice.isTalking || Date().timeIntervalSince(audio.lastSoundEnd) < 0.6
+    }
+    /// The phrase being heard started while ARGUS's voice played on the loudspeaker (see handlePhrase).
+    private var phraseOverlap = false
+    private var overlapNoteAt = Date.distantPast
+    private var userSpeakingSent = Date.distantPast
+
+    /// Earphones or a headset: the mic can't hear ARGUS, so nothing it hears is ARGUS's own voice.
+    private var privateAudio: Bool {
+        let quiet: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE]
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { quiet.contains($0.portType) }
+    }
+
+    /// Takes the "started while ARGUS talked" mark of the phrase that just ended.
+    private func takeOverlap() -> Bool {
+        let o = phraseOverlap
+        phraseOverlap = false
+        return o
+    }
+
     /// True while ARGUS is speaking, between two sentences of a reply, or just after it finished.
     private var isArgusTalking: Bool {
         let now = Date()
@@ -125,8 +148,16 @@ final class ArgusViewModel: ObservableObject {
         finder.$servers.receive(on: DispatchQueue.main).sink { [weak self] s in self?.serversChanged(s) }.store(in: &bag)
         finder.start()
         socket.onEvent = { [weak self] e in self?.handle(e) }
-        speech.onPhrase = { [weak self] p in self?.handlePhrase(p) }
+        speech.onPhrase = { [weak self] p in
+            guard let self else { return }
+            self.handlePhrase(p, overlapped: self.takeOverlap())
+        }
         speech.onPhraseAudio = { [weak self] text, sound in self?.phraseAudio(text, sound) }
+        speech.onSpeechStart = { [weak self] in
+            guard let self else { return }
+            self.phraseOverlap = self.argusAudible && !self.privateAudio
+        }
+        speech.onPartial = { [weak self] t in self?.userMaySpeak(t) }
         // ARGUS's voice is not thrown away as it starts and stops any more: during walking guidance it talks
         // nearly all the time, and the user's question was thrown away with it. What the mic hears is compared
         // with what ARGUS just said instead (isEcho).
@@ -297,7 +328,7 @@ final class ArgusViewModel: ObservableObject {
     private var recentArgus: [(at: Date, words: Set<String>)] = []
 
     private func argusSaid(_ text: String) {
-        let words = Set(Commands.normalize(text).split(separator: " ").map(String.init))
+        let words = Set(Commands.normalize(text).split(separator: " ").map { Commands.echoKey(String($0)) })
         guard !words.isEmpty else { return }
         recentArgus.append((Date(), words))
         if recentArgus.count > 12 { recentArgus.removeFirst(recentArgus.count - 12) }
@@ -309,14 +340,34 @@ final class ArgusViewModel: ObservableObject {
     }
 
     /// True when a phrase heard while ARGUS talked is ARGUS's own voice: all its words, or most words of a
-    /// longer phrase, were in what ARGUS just said. "দরজা কোথায়" after ARGUS said "বামে দরজা।" is the user.
+    /// longer phrase, were in what ARGUS just said (a letter off counts: "হাটুন" for "হাঁটুন"). "দরজা কোথায়"
+    /// after ARGUS said "বামে দরজা।" is the user.
     private func isEcho(_ normalized: String) -> Bool {
-        let words = normalized.split(separator: " ").map(String.init)
+        let words = normalized.split(separator: " ").map { Commands.echoKey(String($0)) }
         guard !words.isEmpty else { return true }
         recentArgus.removeAll { Date().timeIntervalSince($0.at) > 20 }
         let said = recentArgus.reduce(into: Set<String>()) { $0.formUnion($1.words) }
-        let matched = words.filter { said.contains($0) }.count
-        return matched == words.count || (words.count >= 4 && matched * 10 >= words.count * 7)
+        let matched = words.filter { w in said.contains(w) || said.contains { Commands.similarWord(w, $0) } }.count
+        return matched == words.count || (words.count >= 4 && matched * 10 >= words.count * 6)
+    }
+
+    /// The user started talking during walking guidance: the PC holds its next updates so they are heard.
+    private func userMaySpeak(_ partialText: String) {
+        guard guiding, serverHasUserSpeaking, connection == .connected else { return }
+        guard Commands.normalize(partialText).split(separator: " ").count >= 2 else { return }
+        let wake = Commands.wakeRemainder(partialText) != nil || Commands.wakeAnywhere(partialText) != nil
+        if phraseOverlap && !wake { return }  // started while ARGUS talked: ARGUS's own voice
+        guard Date().timeIntervalSince(userSpeakingSent) > 1.5 else { return }
+        userSpeakingSent = Date()
+        socket.send(["event": "user_speaking"])
+    }
+
+    /// A phrase dropped because ARGUS was talking: shown (not said) now and then, so a tester knows why.
+    private func heardWhileTalking(_ normalized: String) {
+        guard normalized.split(separator: " ").count >= 3, !isEcho(normalized),
+              Date().timeIntervalSince(overlapNoteAt) > 30 else { return }
+        overlapNoteAt = Date()
+        system("I was talking, so I didn't take that. Say Hey Argus first to ask while I talk.")
     }
 
     private var serverHasUserSpeaking = false
@@ -397,9 +448,9 @@ final class ArgusViewModel: ObservableObject {
             finishReply(id: e.string("id"), text: e.string("text"))
         case "speech_text":
             // The PC's Bangla recognition of a phrase this iPhone sent (see phraseAudio).
-            guard let english = pendingSpeech.removeValue(forKey: e.string("id")) else { break }
+            guard let pending = pendingSpeech.removeValue(forKey: e.string("id")) else { break }
             let text = e.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
-            handlePhrase(text.isEmpty ? english : text)
+            handlePhrase(text.isEmpty ? pending.text : text, overlapped: pending.overlapped)
         case "speech_recognized":
             if !e.bool("typed") { add(.you, e.string("text")) }
         case "perception_log":
@@ -555,17 +606,18 @@ final class ArgusViewModel: ObservableObject {
         // Apple's English guess of Bangla is nonsense, so while ARGUS talks only "Hey Argus" counts in it.
         // The PC's Bangla text is checked against what ARGUS said (isEcho), so the user's question is heard.
         let talked = argusTalkedLately && Commands.wakeRemainder(english) == nil
+        let overlapped = takeOverlap()
         guard connection == .connected, serverHearsBangla else {
-            if !talked { handlePhrase(english) }
+            if !talked { handlePhrase(english, overlapped: overlapped) }
             return
         }
         let id = UUID().uuidString
-        pendingSpeech[id] = english
+        pendingSpeech[id] = (english, overlapped)
         socket.send(["event": "speech_audio", "id": id, "audio": sound.base64EncodedString(), "rate": 16000,
                      "language": "bn-BD", "text": english])
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
             guard let self, let fallback = self.pendingSpeech.removeValue(forKey: id) else { return }
-            if !talked { self.handlePhrase(fallback) }
+            if !talked { self.handlePhrase(fallback.text, overlapped: fallback.overlapped) }
         }
     }
 
@@ -792,13 +844,26 @@ final class ArgusViewModel: ObservableObject {
 
     /// Same flow as the Android app: stop and sleep are handled on the phone,
     /// "Hey Argus" wakes it, and once awake every phrase is a question until "goodbye".
-    private func handlePhrase(_ phrase: String) {
+    private func handlePhrase(_ phrase: String, overlapped: Bool = false) {
         let normalized = Commands.normalize(phrase)
         guard !normalized.isEmpty else { return }
+        // "Hey Argus" first, or later in a phrase that began with ARGUS's own voice
+        let rest = Commands.wakeRemainder(phrase) ?? (overlapped ? Commands.wakeAnywhere(phrase) : nil)
+        // A phrase that began while ARGUS's voice played on the loudspeaker is ARGUS's own voice coming back
+        // ("সামনে বেসিন" heard as "সামনে মেশিন", "সামনে করিডোর" as "Samne Kudi To", which no word check catches),
+        // unless it has "Hey Argus" in it, or is the user's own "stop" or "torch on". With earphones it never
+        // counts as overlapping. Questions asked in ARGUS's pauses need no "Hey Argus" while guiding.
+        if overlapped && rest == nil {
+            let userCommand = (Commands.isStop(normalized) || deviceCommand(phrase) != nil) && !isEcho(normalized)
+            if !userCommand {
+                heardWhileTalking(normalized)
+                return
+            }
+        }
         // ARGUS's own "থামুন!" (Stop!) heard back must not stop ARGUS: "থামো", "stop" or "চুপ" from the user do.
         // A torch or camera command is ARGUS's echo only right as it is said ("... বলুন টর্চ জ্বালাও।"): the user
         // saying it a moment later, as ARGUS asked, is the user.
-        if Commands.wakeRemainder(phrase) == nil, isEcho(normalized),
+        if rest == nil, isEcho(normalized),
            (deviceCommand(phrase) != nil ? isArgusTalking : argusTalkedLately) {
             return
         }
@@ -819,7 +884,6 @@ final class ArgusViewModel: ObservableObject {
             say("Going to sleep. Say Hey Argus to wake me.", "আমি ঘুমাচ্ছি। জাগাতে হেই আর্গাস বলুন।")
             return
         }
-        let rest = Commands.wakeRemainder(phrase)
         // "Torch on" / "টর্চ জ্বালাও" and the camera commands work without "Hey Argus", also while ARGUS talks
         // (it tells a user in a dark room to say "torch on"). The whole phrase must be the command, so ARGUS's
         // own sentences don't match, and its "Torch on." heard back within a few seconds is ignored.
@@ -866,7 +930,10 @@ final class ArgusViewModel: ObservableObject {
         voice.beepAwake()
         system("Listening.")
         say("Yes?", "বলুন।")
-        if guiding && serverHasUserSpeaking { socket.send(["event": "user_speaking"]) }
+        if guiding && serverHasUserSpeaking {
+            userSpeakingSent = Date()
+            socket.send(["event": "user_speaking"])
+        }
     }
 
     private enum DeviceCommand: Equatable { case torch(Bool), camera(Bool) }
