@@ -166,6 +166,8 @@ class ArgusModel(private val app: Application) {
     /** The phrase being heard started while ARGUS's voice played on the loudspeaker (see handlePhrase). */
     private var phraseOverlap = false
     private var overlapNoteAt = 0L
+    /** When a bare "Hey Argus" was heard: the question after it counts as asked after "Hey Argus". */
+    private var bareWakeAt = 0L
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     /** Earphones or a headset: the mic can't hear ARGUS, so nothing it hears is ARGUS's own voice. */
@@ -1043,6 +1045,7 @@ class ArgusModel(private val app: Application) {
             // A bare "Hey Argus": a beep alone was lost under walking guidance, so ARGUS stops talking,
             // says it is listening, and the PC holds guidance while the question comes.
             awake = true
+            bareWakeAt = SystemClock.elapsedRealtime()
             listening()
             return
         }
@@ -1056,8 +1059,10 @@ class ArgusModel(private val app: Application) {
         }
         if (rest != null) awake = true
         // The PC checks a phrase heard without "Hey Argus" against what ARGUS just said, as a second guard
-        // against its own voice from the loudspeaker.
-        ask(if (rest.isNullOrEmpty()) phrase else rest, if (rest != null) "wake" else "voice")
+        // against its own voice from the loudspeaker. The question right after a bare "Hey Argus" is the user's.
+        val afterWake = rest != null || SystemClock.elapsedRealtime() - bareWakeAt < 10_000
+        bareWakeAt = 0L
+        ask(if (rest.isNullOrEmpty()) phrase else rest, if (afterWake) "wake" else "voice")
     }
 
     /** A phrase dropped because ARGUS was talking: shown (not said) now and then, so a tester knows why. */

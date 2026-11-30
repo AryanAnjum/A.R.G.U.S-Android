@@ -106,6 +106,8 @@ final class ArgusViewModel: ObservableObject {
     /// The phrase being heard started while ARGUS's voice played on the loudspeaker (see handlePhrase).
     private var phraseOverlap = false
     private var overlapNoteAt = Date.distantPast
+    /// When a bare "Hey Argus" was heard: the question after it counts as asked after "Hey Argus".
+    private var bareWakeAt = Date.distantPast
     private var userSpeakingSent = Date.distantPast
 
     /// Earphones or a headset: the mic can't hear ARGUS, so nothing it hears is ARGUS's own voice.
@@ -921,6 +923,7 @@ final class ArgusViewModel: ObservableObject {
             // A bare "Hey Argus": a beep alone was lost under walking guidance, so ARGUS stops talking,
             // says it is listening, and the PC holds guidance while the question comes.
             awake = true
+            bareWakeAt = Date()
             listening()
             return
         }
@@ -934,8 +937,10 @@ final class ArgusViewModel: ObservableObject {
         }
         if rest != nil { awake = true }
         // The PC checks a phrase heard without "Hey Argus" against what ARGUS just said, as a second guard
-        // against its own voice from the loudspeaker.
-        ask(rest.map { $0.isEmpty ? phrase : $0 } ?? phrase, heard: rest != nil ? "wake" : "voice")
+        // against its own voice from the loudspeaker. The question right after a bare "Hey Argus" is the user's.
+        let afterWake = rest != nil || Date().timeIntervalSince(bareWakeAt) < 10
+        bareWakeAt = .distantPast
+        ask(rest.map { $0.isEmpty ? phrase : $0 } ?? phrase, heard: afterWake ? "wake" : "voice")
     }
 
     /// "Hey Argus" with nothing after it: ready for the question.
