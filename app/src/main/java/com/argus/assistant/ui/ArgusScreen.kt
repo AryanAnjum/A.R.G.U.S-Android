@@ -174,7 +174,10 @@ private fun Header(model: ArgusModel, onSettings: () -> Unit) {
             val m = model.metrics
             Metric("VRAM", "${m.vramUsed}/${m.vramTotal}G")
             Metric("GPU", if (m.temperature == "--") "--" else "${m.temperature}°")
-            Metric("Reply", if (m.latency == "--") "--" else "${m.latency}ms")
+            // While guiding: how long guidance takes from the camera picture to its voice
+            val guideMs = m.guideLatency.toIntOrNull()
+            if (model.guiding && guideMs != null) Metric("Guide", String.format(java.util.Locale.US, "%.1fs", guideMs / 1000f))
+            else Metric("Reply", if (m.latency == "--") "--" else "${m.latency}ms")
             LanguageChip(model)
             Icon(
                 ArgusIcons.Gear, "Settings", tint = Color.White.copy(alpha = 0.85f),

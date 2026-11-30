@@ -153,7 +153,12 @@ struct ContentView: View {
             Spacer()
             metric("VRAM", "\(model.metrics.vramUsed)/\(model.metrics.vramTotal)G")
             metric("GPU", model.metrics.temperature == "--" ? "--" : "\(model.metrics.temperature)°")
-            metric("Reply", model.metrics.latency == "--" ? "--" : "\(model.metrics.latency)ms")
+            if model.guiding, let guideMs = Double(model.metrics.guideLatency) {
+                // While guiding: how long guidance takes from the camera picture to its voice
+                metric("Guide", String(format: "%.1fs", guideMs / 1000))
+            } else {
+                metric("Reply", model.metrics.latency == "--" ? "--" : "\(model.metrics.latency)ms")
+            }
             languageChip
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape.fill").font(.title3).foregroundColor(.white.opacity(0.85))
@@ -543,6 +548,7 @@ struct SettingsView: View {
                     LabeledContent("Name", value: model.pcName.isEmpty ? "--" : model.pcName)
                     LabeledContent("GPU", value: model.metrics.gpuName.isEmpty ? "--" : model.metrics.gpuName)
                     LabeledContent("Last reply", value: model.metrics.latency == "--" ? "--" : "\(model.metrics.latency) ms")
+                    LabeledContent("Guidance", value: Double(model.metrics.guideLatency).map { String(format: "%.1f s", $0 / 1000) } ?? "--")
                 }
                 Section {
                     Button("Clear conversation", role: .destructive) { model.clearChat() }

@@ -569,6 +569,8 @@ class ArgusModel(private val app: Application) {
             "speech_recognized" -> if (!e.optBoolean("typed")) add(Sender.YOU, e.optString("text"))
             "perception_log" -> system(e.optString("text"))
             "system_metrics" -> updateMetrics(e)
+            // The PC found that a phrase was ARGUS's own voice from the loudspeaker, and didn't take it.
+            "echo_ignored" -> heardOwnVoice()
             "tts_audio" -> {
                 replyAudioDue = 0  // playback (and the tail after it) now guards the mic
                 audio.enqueue(e.optString("audio_base64"), e.optString("request_id"))
@@ -697,6 +699,7 @@ class ArgusModel(private val app: Application) {
             vramTotal = d.optString("vram_total", metrics.vramTotal),
             temperature = d.optString("temperature", "--"),
             latency = d.optString("latency", "--"),
+            guideLatency = d.optString("guide_latency", "--"),
         )
     }
 
@@ -1052,7 +1055,9 @@ class ArgusModel(private val app: Application) {
             }
         }
         if (rest != null) awake = true
-        ask(if (rest.isNullOrEmpty()) phrase else rest)
+        // The PC checks a phrase heard without "Hey Argus" against what ARGUS just said, as a second guard
+        // against its own voice from the loudspeaker.
+        ask(if (rest.isNullOrEmpty()) phrase else rest, if (rest != null) "wake" else "voice")
     }
 
     /** A phrase dropped because ARGUS was talking: shown (not said) now and then, so a tester knows why. */
@@ -1061,6 +1066,14 @@ class ArgusModel(private val app: Application) {
         if (normalized.split(' ').count { it.isNotEmpty() } < 3 || isEcho(normalized) || now - overlapNoteAt < 30_000) return
         overlapNoteAt = now
         system("I was talking, so I didn't take that. Say Hey Argus first to ask while I talk.")
+    }
+
+    /** Shown (not said) now and then, so a tester knows why ARGUS didn't answer. */
+    private fun heardOwnVoice() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - overlapNoteAt < 30_000) return
+        overlapNoteAt = now
+        system("That was my own voice from the loudspeaker, so I didn't take it. Say Hey Argus first to ask while I talk.")
     }
 
     /** "Hey Argus" with nothing after it: ready for the question. */
@@ -1095,7 +1108,7 @@ class ArgusModel(private val app: Application) {
     }
 
     /** A spoken or typed request: the phone's own commands first (torch, camera, other apps), else to ARGUS. */
-    private fun ask(text: String) {
+    private fun ask(text: String, heard: String = "typed") {
         deviceCommand(text)?.let { device ->
             run(device)
             return
@@ -1104,7 +1117,7 @@ class ArgusModel(private val app: Application) {
             openApp(name)
             return
         }
-        sendPrompt(text)
+        sendPrompt(text, heard = heard)
     }
 
     /** "Torch on": the back camera's light, for reading labels and finding things in a dark room. */
@@ -1155,10 +1168,11 @@ class ArgusModel(private val app: Application) {
     /** "Read this" shortcut: a sharp photo plus a reading question. */
     fun readThis() {
         add(Sender.YOU, "Read this")
-        sendPrompt("Read this for me.", forceOcr = true)
+        sendPrompt("Read this for me.", forceOcr = true, heard = "button")
     }
 
-    private fun sendPrompt(text: String, forceOcr: Boolean = false) {
+    /** heard: "voice" (no Hey Argus), "wake" (after Hey Argus), "typed" or "button". */
+    private fun sendPrompt(text: String, forceOcr: Boolean = false, heard: String = "typed") {
         audio.stop()
         voice.stop()
         if (!isConnected) {
@@ -1173,11 +1187,12 @@ class ArgusModel(private val app: Application) {
             cameraEnabled = true
             applyCamera()
             system("Camera on.")
-            main.postDelayed({ sendPrompt(text, forceOcr) }, if (cameraSource == CameraSource.HEAD) 300L else 1500L)
+            main.postDelayed({ sendPrompt(text, forceOcr, heard) }, if (cameraSource == CameraSource.HEAD) 300L else 1500L)
             return
         }
         val wantsOcr = forceOcr || ocrMode || Commands.wantsOcr(text)
         val prompt = JSONObject().put("event", "user_prompt").put("text", text).put("mode", mode.wire).put("ocr", wantsOcr)
+            .put("heard", heard)
         // The head-mount camera and the shared screen are already on the PC at full size.
         val ownCamera = mode != ArgusMode.SCREEN && cameraSource != CameraSource.HEAD
         if (!(wantsOcr && ownCamera && camera.isRunning)) {

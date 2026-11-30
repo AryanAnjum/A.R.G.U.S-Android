@@ -370,6 +370,13 @@ final class ArgusViewModel: ObservableObject {
         system("I was talking, so I didn't take that. Say Hey Argus first to ask while I talk.")
     }
 
+    /// Shown (not said) now and then, so a tester knows why ARGUS didn't answer.
+    private func heardOwnVoice() {
+        guard Date().timeIntervalSince(overlapNoteAt) > 30 else { return }
+        overlapNoteAt = Date()
+        system("That was my own voice from the loudspeaker, so I didn't take it. Say Hey Argus first to ask while I talk.")
+    }
+
     private var serverHasUserSpeaking = false
 
     private func sendAudioState(_ playing: Bool) {
@@ -458,6 +465,9 @@ final class ArgusViewModel: ObservableObject {
             if !t.isEmpty { system(t) }
         case "system_metrics":
             updateMetrics(e)
+        case "echo_ignored":
+            // The PC found that a phrase was ARGUS's own voice from the loudspeaker, and didn't take it.
+            heardOwnVoice()
         case "tts_audio":
             replyAudioDue = .distantPast  // playback (and the tail after it) now guards the mic
             audio.enqueue(base64: e.string("audio_base64"), requestId: e.string("request_id"))
@@ -645,6 +655,7 @@ final class ArgusViewModel: ObservableObject {
         metrics.vramTotal = d.string("vram_total", metrics.vramTotal)
         metrics.temperature = d.string("temperature", "--")
         metrics.latency = d.string("latency", "--")
+        metrics.guideLatency = d.string("guide_latency", "--")
     }
 
     private func appendDelta(id: String, text: String) {
@@ -922,7 +933,9 @@ final class ArgusViewModel: ObservableObject {
             }
         }
         if rest != nil { awake = true }
-        ask(rest.map { $0.isEmpty ? phrase : $0 } ?? phrase)
+        // The PC checks a phrase heard without "Hey Argus" against what ARGUS just said, as a second guard
+        // against its own voice from the loudspeaker.
+        ask(rest.map { $0.isEmpty ? phrase : $0 } ?? phrase, heard: rest != nil ? "wake" : "voice")
     }
 
     /// "Hey Argus" with nothing after it: ready for the question.
@@ -958,7 +971,7 @@ final class ArgusViewModel: ObservableObject {
     }
 
     /// A spoken or typed request: the iPhone's own commands first (torch, camera, other apps), else to ARGUS.
-    private func ask(_ text: String) {
+    private func ask(_ text: String, heard: String = "typed") {
         if let device = deviceCommand(text) {
             run(device)
             return
@@ -967,7 +980,7 @@ final class ArgusViewModel: ObservableObject {
             openApp(name)
             return
         }
-        sendPrompt(text)
+        sendPrompt(text, heard: heard)
     }
 
     /// "Torch on": the back camera's light, for reading labels and finding things in a dark room.
@@ -1025,10 +1038,11 @@ final class ArgusViewModel: ObservableObject {
     /// "Read this" shortcut: a sharp photo plus a reading question.
     func readThis() {
         add(.you, "Read this")
-        sendPrompt("Read this for me.", forceOcr: true)
+        sendPrompt("Read this for me.", forceOcr: true, heard: "button")
     }
 
-    private func sendPrompt(_ text: String, forceOcr: Bool = false) {
+    /// heard: "voice" (no Hey Argus), "wake" (after Hey Argus), "typed" or "button".
+    private func sendPrompt(_ text: String, forceOcr: Bool = false, heard: String = "typed") {
         audio.stop()
         voice.stop()
         guard connection == .connected else {
@@ -1044,12 +1058,13 @@ final class ArgusViewModel: ObservableObject {
             applyCamera()
             system("Camera on.")
             DispatchQueue.main.asyncAfter(deadline: .now() + (cameraSource == .head ? 0.3 : 1.5)) { [weak self] in
-                self?.sendPrompt(text, forceOcr: forceOcr)
+                self?.sendPrompt(text, forceOcr: forceOcr, heard: heard)
             }
             return
         }
         let wantsOcr = forceOcr || ocrMode || Commands.wantsOcr(text)
-        var prompt: [String: Any] = ["event": "user_prompt", "text": text, "mode": mode.rawValue, "ocr": wantsOcr]
+        var prompt: [String: Any] = ["event": "user_prompt", "text": text, "mode": mode.rawValue, "ocr": wantsOcr,
+                                     "heard": heard]
         // The head-mount camera and the shared screen are already on the PC at full size.
         let ownCamera = mode != .screen && cameraSource != .head
         guard wantsOcr, camera.isRunning, ownCamera else {

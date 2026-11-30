@@ -82,6 +82,8 @@ struct ServerMetrics: Equatable {
     var vramTotal = "--"
     var temperature = "--"
     var latency = "--"
+    /// Walking guidance: ms from the camera picture to its voice (newer PCs only).
+    var guideLatency = "--"
 }
 
 /// Tunables shared with the Android app.

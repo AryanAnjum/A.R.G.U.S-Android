@@ -54,6 +54,8 @@ data class ServerMetrics(
     val vramTotal: String = "--",
     val temperature: String = "--",
     val latency: String = "--",
+    /** Walking guidance: ms from the camera picture to its voice (newer PCs only). */
+    val guideLatency: String = "--",
 )
 
 enum class ConnectionState { DISCONNECTED, CONNECTING, CONNECTED }
