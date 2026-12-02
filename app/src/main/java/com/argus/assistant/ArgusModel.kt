@@ -168,6 +168,9 @@ class ArgusModel(private val app: Application) {
     private var overlapNoteAt = 0L
     /** When a bare "Hey Argus" was heard: the question after it counts as asked after "Hey Argus". */
     private var bareWakeAt = 0L
+    /** When the "I'm asleep" sound was last played (and whether it was said in words yet). */
+    private var asleepCueAt = 0L
+    private var asleepCueSaid = false
     private val audioManager = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     /** Earphones or a headset: the mic can't hear ARGUS, so nothing it hears is ARGUS's own voice. */
@@ -844,6 +847,8 @@ class ArgusModel(private val app: Application) {
                 cameraEnabled = false
                 if (scanningQR) stopQRScan()
                 system("Allow Camera for ARGUS in the phone's Settings.")
+                say("Please allow the camera for ARGUS in the phone's settings.",
+                    "ফোনের সেটিংসে আর্গাসের জন্য ক্যামেরা চালু করুন।")
             }
         }
         if (Manifest.permission.RECORD_AUDIO in result) {
@@ -1054,6 +1059,7 @@ class ArgusModel(private val app: Application) {
             // blind tester's "where am I?" went unheard). Single words are left out: noise, or a word of ARGUS.
             if (!guiding || normalized.split(' ').count { it.isNotEmpty() } < 2) {
                 system("Heard you, but I'm asleep. Say Hey Argus.")
+                asleepCue(normalized)
                 return
             }
         }
@@ -1071,6 +1077,22 @@ class ArgusModel(private val app: Application) {
         if (normalized.split(' ').count { it.isNotEmpty() } < 3 || isEcho(normalized) || now - overlapNoteAt < 30_000) return
         overlapNoteAt = now
         system("I was talking, so I didn't take that. Say Hey Argus first to ask while I talk.")
+    }
+
+    /**
+     * A blind user who asks without "Hey Argus" while ARGUS is asleep heard nothing at all (the note was only on
+     * the screen). Now the low double beep plays (at most every 20 s), and the first time it is also said.
+     * The sentence has no "Hey Argus" in it, so the microphone hearing it can't wake ARGUS.
+     */
+    private fun asleepCue(normalized: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (normalized.split(' ').count { it.isNotEmpty() } < 2 || isArgusTalking || now - asleepCueAt < 20_000) return
+        asleepCueAt = now
+        voice.beepAsleep()
+        if (!asleepCueSaid) {
+            asleepCueSaid = true
+            say("I'm asleep. Wake me first, then ask.", "আমি ঘুমিয়ে আছি। আগে আমাকে জাগান, তারপর প্রশ্ন করুন।")
+        }
     }
 
     /** Shown (not said) now and then, so a tester knows why ARGUS didn't answer. */
