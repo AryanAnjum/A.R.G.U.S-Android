@@ -42,5 +42,5 @@ When the PC app picks **Phone** as its camera, this phone's camera turns on for 
 - `CameraController.kt`: CameraX back/front camera, frame encoding, sharp photos, QR codes
 - `ScreenShareService.kt`: Screen mode screen sharing (MediaProjection)
 - `SpeechListener.kt`, `ReplyAudioPlayer.kt`, `Commands.kt`: voice in, voice out, wake/stop/sleep, torch and open-app words
-- `StatusVoice.kt`: the phone's own voice and beeps for status (hands-free); `AppLauncher.kt`: opens other apps by name
+- `StatusVoice.kt`: status sentences (hands-free) as recordings in ARGUS's own voice (`assets/status/bn|en/`, made with the PC repo's `tools/make_status_voice.py`), and beeps; `AppLauncher.kt`: opens other apps by name
 - `ui/ArgusScreen.kt`, `ui/SettingsDialog.kt`, `ui/ArgusIcons.kt`: the screens

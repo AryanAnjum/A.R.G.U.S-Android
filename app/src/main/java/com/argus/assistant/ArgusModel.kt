@@ -419,16 +419,16 @@ class ArgusModel(private val app: Application) {
         }
     }
 
-    /** Says a status sentence out loud with the phone's own voice (hands-free only), in the chosen language. */
     /**
-     * The phone's own voice ("ARGUS is ready", "connected", "torch on") speaks English: the phone's Bangla
-     * voice sounded strange in testing. ARGUS's answers still come in Bangla from the PC's voice.
+     * Says a status sentence out loud (hands-free only), in the chosen language and in ARGUS's own voice: a
+     * recording made with the PC's voice ([StatusVoice]), so the user never hears a second voice. [clip] names
+     * the recording when the sentence has a name in it (a recording can't say every app's name).
      */
-    @Suppress("UNUSED_PARAMETER")
-    private fun say(english: String, bangla: String) {
+    private fun say(english: String, bangla: String, clip: String? = null) {
         if (handsFree) {
-            argusSaid(english)
-            voice.say(english)
+            val inBangla = language == ReplyLanguage.BENGALI
+            argusSaid(if (inBangla) bangla else english)
+            voice.say(english, bangla, inBangla, clip)
         }
     }
 
@@ -1173,12 +1173,12 @@ class ArgusModel(private val app: Application) {
         val found = launcher.find(name)
         if (found == null) {
             system("No app called \"$name\" on this phone.")
-            say("I couldn't find an app called $name on this phone.", "এই ফোনে $name নামের কোনো অ্যাপ পাইনি।")
+            say("I couldn't find an app called $name on this phone.", "এই ফোনে $name নামের কোনো অ্যাপ পাইনি।", "app_not_found")
             return
         }
         system("Opening ${found.label}…")
         say("Opening ${found.label}. To come back, open ARGUS again.",
-            "${found.label} খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।")
+            "${found.label} খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।", "opening_app")
         if (!launcher.open(found)) {
             system("The phone didn't let ARGUS open ${found.label}.")
         }

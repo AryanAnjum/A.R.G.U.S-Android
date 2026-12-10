@@ -317,13 +317,14 @@ final class ArgusViewModel: ObservableObject {
         }
     }
 
-    /// Says a status sentence out loud with the iPhone's own voice (hands-free only), in the chosen language.
-    /// The iPhone's own voice ("ARGUS is ready", "connected", "torch on") speaks English: the iPhone's Bangla
-    /// voice sounded strange in testing. ARGUS's answers still come in Bangla from the PC's voice.
-    private func say(_ english: String, _ bangla: String) {
+    /// Says a status sentence out loud (hands-free only), in the chosen language and in ARGUS's own voice: a
+    /// recording made with the PC's voice (StatusVoice), so the user never hears a second voice. `clip` names
+    /// the recording when the sentence has a name in it (a recording can't say every app's name).
+    private func say(_ english: String, _ bangla: String, clip: String? = nil) {
         if handsFree {
-            argusSaid(english)
-            voice.say(english)
+            let inBangla = replyLanguage == .bengali
+            argusSaid(inBangla ? bangla : english)
+            voice.say(english, bangla: bangla, inBangla: inBangla, clip: clip)
         }
     }
 
@@ -1032,7 +1033,7 @@ final class ArgusViewModel: ObservableObject {
         guard let app = AppLinks.find(name) else {
             system("ARGUS can't open \"\(name)\" on iPhone. Ask Siri: Hey Siri, open \(name).")
             say("I can't open \(name) on this iPhone. Ask Siri to open it.",
-                "এই আইফোনে আমি \(name) খুলতে পারি না। সিরিকে খুলতে বলুন।")
+                "এই আইফোনে আমি \(name) খুলতে পারি না। সিরিকে খুলতে বলুন।", clip: "cant_open_app")
             return
         }
         UIApplication.shared.open(app.url, options: [:]) { ok in
@@ -1041,10 +1042,11 @@ final class ArgusViewModel: ObservableObject {
                 if ok {
                     self.system("Opening \(app.label)…")
                     self.say("Opening \(app.label). To come back, open ARGUS again.",
-                             "\(app.label) খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।")
+                             "\(app.label) খুলছি। ফিরে আসতে আবার আর্গাস খুলুন।", clip: "opening_app")
                 } else {
                     self.system("\(app.label) isn't installed on this iPhone.")
-                    self.say("\(app.label) isn't installed on this iPhone.", "এই আইফোনে \(app.label) নেই।")
+                    self.say("\(app.label) isn't installed on this iPhone.", "এই আইফোনে \(app.label) নেই।",
+                             clip: "app_not_installed")
                 }
             }
         }
